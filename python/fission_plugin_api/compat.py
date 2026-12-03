@@ -26,8 +26,14 @@ class Address:
         return format(self.value, "x")
 
 def install(profile, client, binary=None):
+    cache = []
+
     def functions():
-        return sorted((Function(row) for row in client.functions()), key=lambda f: f.start)
+        # The binary does not change during a run; one list per run, not one
+        # per name lookup (a real binary has tens of thousands of functions).
+        if not cache:
+            cache.append(sorted((Function(row) for row in client.functions()), key=lambda f: f.start))
+        return cache[0]
 
     def at(addr):
         return next((f for f in functions() if f.start == addr), None)

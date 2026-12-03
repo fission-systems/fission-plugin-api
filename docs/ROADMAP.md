@@ -1,7 +1,7 @@
 # Roadmap
 
-- M0 (bootstrap): versioned protocol, Rust SDK, Python worker, fixture host, real CLI function discovery, three minimal fixture script tests. angr profile has only active-binary knowledge-base lookup.
-- M1: native host adapter, stable snapshots, real binary byte reads, disassembly, xrefs, symbols, types, deterministic errors, OS sandbox and timeout.
+- M0 (bootstrap): versioned protocol, Rust SDK, Python worker, fixture host, real CLI function discovery and byte reads, three minimal fixture script tests, CI parity with a pinned Fission release. angr profile has only active-binary knowledge-base lookup.
+- M1: native host adapter (decide whether it speaks Fission's `fission-plugin::worker` protocol), stable snapshots, disassembly, xrefs, symbols, types, deterministic errors, OS sandbox and timeout.
 - M2: IDAPython and Binary Ninja source API expansion; events and read-only analysis conformance.
 - M3: Ghidra Java/headless script host and angr CFG/knowledge base integration; pinned target API versions.
 - M4: transactional analysis DB writes, annotations, names and types; permission scopes and rollback.

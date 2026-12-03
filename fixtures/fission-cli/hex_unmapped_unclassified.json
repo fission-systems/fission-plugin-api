@@ -1,0 +1,1 @@
+{"command":"hex","contract":"fission-cli/1","elapsed_ms":15,"error":{"code":"unclassified","context":{"child_exit":1},"kind":"failed","message":"0xffffffffff000000 is not inside any mapped section","retryable":false},"ok":false,"tool":{"commit":null,"name":"fission_cli","version":"0.6.0"},"warnings":[]}
