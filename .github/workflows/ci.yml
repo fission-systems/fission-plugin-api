@@ -57,13 +57,20 @@ jobs:
           echo "Fission release: $tag"
           mkdir -p "$RUNNER_TEMP/fission"
           cd "$RUNNER_TEMP/fission"
-          asset=fission_cli-x86_64-unknown-linux-gnu
+          # The platform archive, not the bare binary: the CLI needs its
+          # resources (language definitions) and finds them as
+          # bin/../share/fission, the layout every install channel uses.
+          asset=fission-x86_64-unknown-linux-gnu.tar.gz
           gh release download "$tag" -R fission-systems/Fission -p "$asset" -p "$asset.sha256"
           expected=$(cut -d' ' -f1 "$asset.sha256")
           actual=$(sha256sum "$asset" | cut -d' ' -f1)
           test "$expected" = "$actual" || { echo "sha256 mismatch for $asset"; exit 1; }
-          chmod +x "$asset"
-          echo "FISSION_CLI=$PWD/$asset" >> "$GITHUB_ENV"
+          mkdir prefix
+          tar -xzf "$asset" -C prefix
+          cli=$(find "$PWD/prefix" -path '*/bin/fission_cli' -type f | head -n 1)
+          test -x "$cli" || { echo "no bin/fission_cli in $asset"; exit 1; }
+          "$cli" --version
+          echo "FISSION_CLI=$cli" >> "$GITHUB_ENV"
       - run: cargo build --workspace
       - run: python -m unittest discover -s tests -p 'test_fission_contract.py' -v
         env:
