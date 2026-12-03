@@ -1,0 +1,20 @@
+{
+  "command": "hex",
+  "contract": "fission-cli/1",
+  "data": {
+    "address": "0x10414",
+    "bytes": "0900403949010034e80300aae0031faa",
+    "file_offset": "0x414",
+    "length": 16,
+    "section": ".text"
+  },
+  "elapsed_ms": 12,
+  "ok": true,
+  "schema_version": 1,
+  "tool": {
+    "commit": null,
+    "name": "fission_cli",
+    "version": "0.6.0"
+  },
+  "warnings": []
+}

@@ -25,4 +25,13 @@ Exactly one result/error; version and ID echo the supported protocol and request
 | functions.list | {} | array of address/name/size records |
 | memory.read | address, size (max 1 MiB) | byte array; wholly mapped range or error |
 
+## Fission backend (`--binary`)
+
+| Method | Fission CLI call | Fields read |
+| --- | --- | --- |
+| functions.list | `--contract v1 --no-db list BINARY --json` | `data[]`: `address` (canonical hex string), `name`, `size` |
+| memory.read | `--contract v1 --no-db hex BINARY --addr A --count N --json` | `data`: `address`, `length`, `bytes` (lowercase hex pairs) |
+
+Every envelope must carry `contract: "fission-cli/1"`; a successful one must carry `schema_version: 1`, or the call fails with `backend`. A `hex` read stops at the end of its section, so `length < size` is reported as `unmapped`. Fission's `address_unmapped` error maps to `unmapped`; Fission releases before that code (v0.6.0 and earlier) report an unmapped address as `unclassified`, which surfaces here as `backend`. The function list is fetched once per host session.
+
 Error codes: version_mismatch, invalid_params, unmapped, unsupported, backend, transport (client-side). Clients must negotiate capability before use; hosts still enforce it. No arbitrary execution or mutation RPC.

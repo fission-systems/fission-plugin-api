@@ -18,7 +18,7 @@ For decompiler IR, represent provenance and loss explicitly. Hex-Rays microcode/
 
 ## Integration
 
-Current CLI bridge uses the existing Fission v1 envelope and FunctionsResponse. The native host should wrap fission-plugin contracts and fission-analysis-db rather than fork analysis implementations. Avoid a dependency cycle: shared protocol types are independent of the Fission engine.
+The CLI bridge reads Fission's `--contract v1` envelope (`fission-cli/1`, `schema_version` 1) and the `list` and `hex` payloads it publishes as JSON Schemas (`fission_cli schema list|hex`, `docs/schemas/` in Fission). It does not use `fission-analysis-protocol`'s `FunctionsResponse`, which belongs to Fission's HTTP backends and is not what `list` emits. Fission is the canonical owner of these shapes; this repository pins a release (`fission.pin.json`) and checks it in CI. Fission's own out-of-process worker runner (`fission-plugin::worker`, trust tier `IsolatedExternalWorker`) is a different protocol in the opposite direction: Fission is the host that spawns a worker and mediates its callbacks (`host_call` / `read_analysis`) through capability grants. Protocol v0 here is a client-side compatibility runtime that calls the CLI. Converging the two is future work (see the roadmap) and needs the CLI to expose that runner first. The native host should wrap fission-plugin contracts and fission-analysis-db rather than fork analysis implementations. Avoid a dependency cycle: shared protocol types are independent of the Fission engine.
 
 ## Security / licensing
 

@@ -2,6 +2,10 @@ name: CI
 on:
   push:
   pull_request:
+  schedule:
+    # Weekly: does the latest Fission release still satisfy this host?
+    - cron: '17 3 * * 1'
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -21,3 +25,47 @@ jobs:
       - run: python -m unittest discover -s tests -v
         env:
           PYTHONPATH: python
+
+  # Parity with a real Fission CLI. `pinned` is the release in
+  # fission.pin.json and must pass. `latest` is Fission's newest release: it
+  # warns on pushes and pull requests and fails the weekly scheduled run, so
+  # a Fission change that breaks this host is seen before the pin moves.
+  fission-parity:
+    strategy:
+      fail-fast: false
+      matrix:
+        fission: [pinned, latest]
+    continue-on-error: ${{ matrix.fission == 'latest' && github.event_name != 'schedule' }}
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Download fission_cli
+        run: |
+          set -euo pipefail
+          if [ "${{ matrix.fission }}" = pinned ]; then
+            tag=$(python -c 'import json; print(json.load(open("fission.pin.json"))["release"])')
+          else
+            tag=$(gh release view -R fission-systems/Fission --json tagName -q .tagName)
+            echo "FISSION_EXPECT_PIN=0" >> "$GITHUB_ENV"
+          fi
+          echo "Fission release: $tag"
+          mkdir -p "$RUNNER_TEMP/fission"
+          cd "$RUNNER_TEMP/fission"
+          asset=fission_cli-x86_64-unknown-linux-gnu
+          gh release download "$tag" -R fission-systems/Fission -p "$asset" -p "$asset.sha256"
+          expected=$(cut -d' ' -f1 "$asset.sha256")
+          actual=$(sha256sum "$asset" | cut -d' ' -f1)
+          test "$expected" = "$actual" || { echo "sha256 mismatch for $asset"; exit 1; }
+          chmod +x "$asset"
+          echo "FISSION_CLI=$PWD/$asset" >> "$GITHUB_ENV"
+      - run: cargo build --workspace
+      - run: python -m unittest discover -s tests -p 'test_fission_contract.py' -v
+        env:
+          PYTHONPATH: python
+          FISSION_CONTRACT_TARGET: /usr/bin/ls
