@@ -83,10 +83,17 @@ pub fn parse_functions(data: Value) -> Result<Vec<Function>, Error> {
         address: String,
         name: String,
         size: u64,
+        /// Absent before Fission reported it (v0.6.0 and earlier); those
+        /// releases leave a generated name empty instead.
+        name_is_generic: Option<bool>,
     }
     let rows: Vec<Row> = payload("list", data)?;
     rows.into_iter()
-        .map(|row| Ok(Function { address: canonical(&row.address)?, name: row.name, size: row.size }))
+        .map(|row| {
+            let mut function = Function::new(canonical(&row.address)?, row.name, row.size);
+            function.name_is_generic |= row.name_is_generic.unwrap_or(false);
+            Ok(function)
+        })
         .collect()
 }
 
@@ -381,6 +388,22 @@ mod tests {
         assert_eq!(functions[0].address, "0x103dc");
         assert_eq!(functions[0].name, "sel_zero");
         assert_eq!(functions[0].size, 12);
+        assert!(!functions[0].name_is_generic);
+    }
+
+    /// Current Fission names an unnamed function `sub_<hex>` and says so;
+    /// v0.6.0 leaves the name empty and says nothing.
+    #[test]
+    fn a_generated_name_is_marked_generic_either_way() {
+        let rows = json!([
+            {"address": "0x1001550", "name": "sub_1001550", "size": 139, "name_is_generic": true},
+            {"address": "0x1001514", "name": "_start", "size": 0, "name_is_generic": false},
+            {"address": "0x1001600", "name": "", "size": 16},
+            {"address": "0x1001700", "name": "sub_1001700", "size": 16},
+        ]);
+        let generic: Vec<bool> = parse_functions(rows).unwrap().iter().map(|f| f.name_is_generic).collect();
+        // A name that merely looks generated is not called generic without the engine's word.
+        assert_eq!(generic, [true, false, true, false]);
     }
 
     #[test]

@@ -128,7 +128,8 @@ class Program:
         self._cache = {}
         #: How the active profile's tool names a function nobody named
         #: (`sub_401000`, `FUN_00401000`, ...): a function of the address
-        #: only. Fission reports such a function with an empty name.
+        #: only. It replaces every name the host marks `name_is_generic`
+        #: (Fission's own `sub_<hex>`, or a blank name from v0.6.0).
         self.dummy_name = lambda address: f"sub_{address:x}"
 
     def _once(self, key, compute):
@@ -171,11 +172,17 @@ class Program:
 
     def functions(self):
         def load():
-            rows = sorted((Function(start, r["name"] or self.dummy_name(start), r["size"])
+            rows = sorted((Function(start, self.dummy_name(start) if self._generic(r) else r["name"], r["size"])
                            for r in self.client.functions() for start in [_int(r["address"])]),
                           key=lambda f: f.start)
             return rows, [f.start for f in rows]
         return self._once("functions", load)[0]
+
+    @staticmethod
+    def _generic(row):
+        """Whether the engine made this name from the address (or left it
+        blank), so the profile's own placeholder replaces it."""
+        return bool(row.get("name_is_generic")) or not row["name"].strip()
 
     def function_at(self, address):
         """The function whose entry is exactly `address`."""

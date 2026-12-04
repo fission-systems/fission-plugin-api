@@ -30,7 +30,9 @@ class Host(unittest.TestCase):
         with Client([HOST, "--fixture", FIXTURE]) as client:
             self.assertEqual(client.hello["backend"], "fixture")
             self.assertEqual(set(client.capabilities), ALL)
-            self.assertEqual([f["name"] for f in client.functions()], ["main", "helper", ""])
+            functions = client.functions()
+            self.assertEqual([f["name"] for f in functions], ["main", "helper", "sub_401007"])
+            self.assertEqual([f["name_is_generic"] for f in functions], [False, False, True])
             self.assertEqual(client.read(0x401000, 2), bytes([232, 1]))
             self.assertEqual(client.info()["entry"], "0x401000")
             listing = client.disasm_function(0x401003)
@@ -65,6 +67,36 @@ class Host(unittest.TestCase):
             with self.assertRaises(ProtocolError) as cm:
                 client.decompile(0x401000)
             self.assertEqual(cm.exception.code, "unsupported")
+
+
+class GenericNames(unittest.TestCase):
+    """A generated name is replaced by the tool's own placeholder whether the
+    engine says so (`name_is_generic`) or, like Fission v0.6.0, leaves it
+    blank; a real symbol that merely looks generated is kept."""
+
+    def test_blank_flagged_and_lookalike(self):
+        import json
+        fixture = json.loads(Path(FIXTURE).read_text())
+        fixture["functions"] = [
+            {"address": "0x401000", "name": "sub_401000", "size": 6},
+            {"address": "0x401006", "name": "", "size": 1},
+            {"address": "0x401007", "name": "sub_401007", "size": 1, "name_is_generic": True},
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "fixture.json"
+            path.write_text(json.dumps(fixture))
+            for profile, script, expected in [
+                ("ghidra", "print([f.getName() for f in currentProgram.getFunctionManager().getFunctions(True)])",
+                 "['sub_401000', 'FUN_00401006', 'FUN_00401007']"),
+                ("r2", "import r2pipe\nprint([f['name'] for f in r2pipe.open().cmdj('aflj')])",
+                 "['sub_401000', 'fcn.00401006', 'fcn.00401007']"),
+                ("ida", "import idautils, idc\nprint([idc.get_func_name(ea) for ea in idautils.Functions()])",
+                 "['sub_401000', 'sub_401006', 'sub_401007']"),
+            ]:
+                with self.subTest(profile=profile):
+                    out = run_script(profile, script, str(path))
+                    self.assertEqual(out.returncode, 0, out.stderr)
+                    self.assertEqual(out.stdout.strip(), expected)
 
 
 class Profiles(unittest.TestCase):

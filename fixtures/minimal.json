@@ -26,8 +26,9 @@
     },
     {
       "address": "0x401007",
-      "name": "",
-      "size": 1
+      "name": "sub_401007",
+      "size": 1,
+      "name_is_generic": true
     }
   ],
   "info": {

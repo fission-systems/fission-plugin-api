@@ -49,7 +49,7 @@ PYTHONPATH=python python3 -m fission_plugin_api --binary ./target.bin --profile 
 What every profile shares, because it is one engine underneath:
 
 - Disassembly text is Fission's syntax, and decompiled code is Fission's pseudocode, whichever tool's API asks for it. No profile presents it as Hex-Rays, Ghidra, BN IL, angr AIL or r2ghidra output.
-- Functions, xrefs, strings and sections are Fission's analysis. A function Fission leaves unnamed gets the tool's own placeholder name (`sub_401000`, `FUN_00401000`, `fcn.00401000`), derived from the address alone.
+- Functions, xrefs, strings and sections are Fission's analysis. A function with no symbol (Fission marks its name `name_is_generic`, or v0.6.0 leaves it blank) gets the tool's own placeholder name (`sub_401000`, `FUN_00401000`, `fcn.00401000`), derived from the address alone; a real symbol is never renamed, even one that looks generated.
 - Byte-order-dependent reads (`get_wide_dword`, `getInt`, ...) are refused on architectures other than x86, x86-64, ARM and AArch64: the host does not report endianness, so the profile does not guess it.
 - Each method runs one Fission CLI command per session and caches the result; every function's disassembly or decompilation is a separate command. A persistent in-process session is roadmap M1.
 

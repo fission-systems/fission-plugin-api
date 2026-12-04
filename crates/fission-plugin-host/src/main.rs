@@ -363,7 +363,14 @@ impl Backend {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = env::args().skip(1).collect();
     let backend = match args.as_slice() {
-        [flag, path] if flag == "--fixture" => Backend::Fixture(serde_json::from_str(&fs::read_to_string(path)?)?),
+        [flag, path] if flag == "--fixture" => {
+            let mut fixture: Fixture = serde_json::from_str(&fs::read_to_string(path)?)?;
+            // A blank name is generated whether or not the file says so.
+            for function in &mut fixture.functions {
+                function.name_is_generic |= function.name.trim().is_empty();
+            }
+            Backend::Fixture(fixture)
+        }
         [flag, binary] if flag == "--binary" => Backend::Fission {
             cli: env::var("FISSION_CLI").unwrap_or_else(|_| "fission_cli".into()),
             binary: binary.clone(),
@@ -391,7 +398,7 @@ mod tests {
     use super::*;
 
     fn function(address: &str, size: u64) -> Function {
-        Function { address: address.into(), name: String::new(), size }
+        Function::new(address.into(), String::new(), size)
     }
 
     #[test]

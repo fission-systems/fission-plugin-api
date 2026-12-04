@@ -22,7 +22,7 @@ Exactly one result/error; version and ID echo the supported protocol and request
 | Method | Parameters | Result |
 | --- | --- | --- |
 | hello | {} | backend, capabilities |
-| functions.list | {} | array of address/name/size records; `name` may be empty, `size` 0 means unknown |
+| functions.list | {} | array of address/name/size/name_is_generic records; `size` 0 means unknown; `name_is_generic` is true when the name was made from the address (or is blank) rather than read from a symbol |
 | memory.read | address, size (max 1 MiB) | byte array; wholly mapped range or error |
 | binary.info | {} | format, arch, bits, entry (null when the file declares none), image_base |
 | sections.list | {} | name, address, size (in memory), file_offset, file_size, readable, writable, executable |
@@ -43,7 +43,7 @@ A fixture host advertises only the methods its file has data for; the Fission ba
 
 | Method | Fission CLI call | Fields read |
 | --- | --- | --- |
-| functions.list | `list BINARY` | `data[]`: `address` (canonical hex string), `name`, `size` |
+| functions.list | `list BINARY` | `data[]`: `address` (canonical hex string), `name`, `size`, `name_is_generic` (absent in v0.6.0, which leaves such a name blank instead) |
 | memory.read | `hex BINARY --addr A --count N` | `data`: `address`, `length`, `bytes` (lowercase hex pairs) |
 | binary.info | `info BINARY` | `data`: `format`, `arch`, `bits`, `entry`, `entry_declared` (absent = true), `image_base` |
 | sections.list | `info BINARY --sections` | `data[]`: `name`, `virtual_address`, `virtual_size`, `file_offset`, `file_size`, `readable`, `writable`, `executable` |

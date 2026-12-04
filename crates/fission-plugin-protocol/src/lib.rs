@@ -46,6 +46,20 @@ pub struct Function {
     pub address: String,
     pub name: String,
     pub size: u64,
+    /// The name was made from the address alone (an engine placeholder such
+    /// as `sub_401000`, or empty), not read from a symbol. Profiles replace
+    /// such a name with their own tool's placeholder.
+    #[serde(default)]
+    pub name_is_generic: bool,
+}
+
+impl Function {
+    /// A function whose `name_is_generic` follows from the name alone: true
+    /// only when it is blank. For engines that do not report the fact.
+    pub fn new(address: String, name: String, size: u64) -> Self {
+        let name_is_generic = name.trim().is_empty();
+        Self { address, name, size, name_is_generic }
+    }
 }
 
 /// Whole-binary facts. `entry` is `None` when the file declares no entry
