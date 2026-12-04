@@ -1,0 +1,42 @@
+{
+  "command": "disasm",
+  "contract": "fission-cli/1",
+  "data": [
+    {
+      "address": "0x103dc",
+      "bytes": "1f 00 00 71",
+      "instruction": "cmp w0, #0x0",
+      "source": {
+        "file": "a64_csel_select.c",
+        "line": 2
+      }
+    },
+    {
+      "address": "0x103e0",
+      "bytes": "e0 b3 81 1a",
+      "instruction": "csel w0, wzr, w1, lt",
+      "source": {
+        "file": "a64_csel_select.c",
+        "line": 2
+      }
+    },
+    {
+      "address": "0x103e4",
+      "bytes": "c0 03 5f d6",
+      "instruction": "ret",
+      "source": {
+        "file": "a64_csel_select.c",
+        "line": 2
+      }
+    }
+  ],
+  "elapsed_ms": 0,
+  "ok": true,
+  "schema_version": 1,
+  "tool": {
+    "commit": null,
+    "name": "fission_cli",
+    "version": "0.6.0"
+  },
+  "warnings": []
+}

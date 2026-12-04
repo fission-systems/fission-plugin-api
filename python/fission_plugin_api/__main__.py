@@ -4,14 +4,14 @@ import runpy
 import sys
 from pathlib import Path
 from . import Client
-from .compat import install
+from .profiles import ALIASES, PROFILES, install
 
 def main():
     parser = argparse.ArgumentParser(description="Run a trusted script with a Fission compatibility profile")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--fixture")
     mode.add_argument("--binary")
-    parser.add_argument("--profile", choices=["ida", "binaryninja", "ghidra", "angr"], required=True)
+    parser.add_argument("--profile", choices=[*PROFILES, *ALIASES], required=True)
     parser.add_argument("script")
     parser.add_argument("script_args", nargs=argparse.REMAINDER)
     args = parser.parse_args()

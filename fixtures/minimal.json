@@ -1,8 +1,168 @@
 {
   "base": "0x401000",
-  "bytes": [144, 195, 144, 195],
+  "bytes": [
+    232,
+    1,
+    0,
+    0,
+    0,
+    195,
+    195,
+    195,
+    104,
+    105,
+    0
+  ],
   "functions": [
-    {"address": "0x401000", "name": "main", "size": 2},
-    {"address": "0x401002", "name": "helper", "size": 2}
+    {
+      "address": "0x401000",
+      "name": "main",
+      "size": 6
+    },
+    {
+      "address": "0x401006",
+      "name": "helper",
+      "size": 1
+    },
+    {
+      "address": "0x401007",
+      "name": "sub_401007",
+      "size": 1,
+      "name_is_generic": true
+    }
+  ],
+  "info": {
+    "format": "ELF64",
+    "arch": "x86_64",
+    "bits": 64,
+    "entry": "0x401000",
+    "image_base": "0x400000"
+  },
+  "sections": [
+    {
+      "name": ".text",
+      "address": "0x401000",
+      "size": 8,
+      "file_offset": "0x1000",
+      "file_size": 8,
+      "readable": true,
+      "writable": false,
+      "executable": true
+    },
+    {
+      "name": ".rodata",
+      "address": "0x401008",
+      "size": 3,
+      "file_offset": "0x1008",
+      "file_size": 3,
+      "readable": true,
+      "writable": false,
+      "executable": false
+    },
+    {
+      "name": ".comment",
+      "address": "0x0",
+      "size": 4,
+      "file_offset": "0x2000",
+      "file_size": 4,
+      "readable": false,
+      "writable": false,
+      "executable": false
+    }
+  ],
+  "imports": [],
+  "exports": [
+    {
+      "address": "0x401000",
+      "name": "main",
+      "kind": "code",
+      "library": null
+    }
+  ],
+  "strings": [
+    {
+      "address": null,
+      "file_offset": "0x34",
+      "section": null,
+      "value": "@8"
+    },
+    {
+      "address": "0x401008",
+      "file_offset": "0x1008",
+      "section": ".rodata",
+      "value": "hi"
+    }
+  ],
+  "instructions": [
+    {
+      "address": "0x401000",
+      "bytes": [
+        232,
+        1,
+        0,
+        0,
+        0
+      ],
+      "text": "call 0x401006"
+    },
+    {
+      "address": "0x401005",
+      "bytes": [
+        195
+      ],
+      "text": "ret"
+    },
+    {
+      "address": "0x401006",
+      "bytes": [
+        195
+      ],
+      "text": "ret"
+    },
+    {
+      "address": "0x401007",
+      "bytes": [
+        195
+      ],
+      "text": "ret"
+    }
+  ],
+  "decompiled": [
+    {
+      "address": "0x401000",
+      "name": "main",
+      "code": "void main(void)\n{\n    helper();\n}\n",
+      "language": "c"
+    }
+  ],
+  "xrefs": [
+    {
+      "from": "0x401000",
+      "to": "0x401006",
+      "kind": "call",
+      "origin": "instruction",
+      "function": "0x401000"
+    },
+    {
+      "from": "0x401008",
+      "to": "0x401008",
+      "kind": "string_ref",
+      "origin": "loader_metadata",
+      "function": null
+    },
+    {
+      "from": "0x401000",
+      "to": "0x401000",
+      "kind": "export_ref",
+      "origin": "loader_metadata",
+      "function": null
+    },
+    {
+      "from": "0x403000",
+      "to": null,
+      "kind": "relocation",
+      "origin": "data",
+      "function": null
+    }
   ]
 }
