@@ -2,10 +2,12 @@
 import json
 import subprocess
 
+
 class ProtocolError(RuntimeError):
     def __init__(self, code, message):
         super().__init__(f"{code}: {message}")
         self.code = code
+
 
 class Client:
     def __init__(self, command):
@@ -39,13 +41,45 @@ class Client:
         if capability not in self.capabilities:
             raise ProtocolError("unsupported", capability)
 
+    def _get(self, capability, **params):
+        self.require(capability)
+        return self.call(capability, **params)
+
     def functions(self):
-        self.require("functions.list")
-        return self.call("functions.list")
+        return self._get("functions.list")
 
     def read(self, address, size):
-        self.require("memory.read")
-        return bytes(self.call("memory.read", address=hex(address), size=size))
+        return bytes(self._get("memory.read", address=hex(address), size=size))
+
+    def info(self):
+        return self._get("binary.info")
+
+    def sections(self):
+        return self._get("sections.list")
+
+    def imports(self):
+        return self._get("imports.list")
+
+    def exports(self):
+        return self._get("exports.list")
+
+    def strings(self):
+        return self._get("strings.list")
+
+    def disasm_function(self, address):
+        return self._get("disasm.function", address=hex(address))
+
+    def disasm_range(self, address, count):
+        return self._get("disasm.range", address=hex(address), count=count)
+
+    def decompile(self, address):
+        return self._get("decompile.function", address=hex(address))
+
+    def xrefs_to(self, address):
+        return self._get("xrefs.to", address=hex(address))
+
+    def xrefs_from(self, address):
+        return self._get("xrefs.from", address=hex(address))
 
     def close(self):
         try:

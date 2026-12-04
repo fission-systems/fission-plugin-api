@@ -1,0 +1,26 @@
+{
+  "command": "decomp",
+  "contract": "fission-cli/1",
+  "data": [
+    {
+      "address": "0x103dc",
+      "call_mapping_source": "fission_pcode_call_operation",
+      "code": "int sel_zero(int n, int m)\n{\n    return n >= 0 ? m : 0;\n}\n",
+      "engine_used": "rust_sleigh",
+      "fallback_reason": null,
+      "fell_back": false,
+      "line_mapping_source": "fission_statement_origin",
+      "name": "sel_zero",
+      "size": 12
+    }
+  ],
+  "elapsed_ms": 0,
+  "ok": true,
+  "schema_version": 1,
+  "tool": {
+    "commit": null,
+    "name": "fission_cli",
+    "version": "0.6.0"
+  },
+  "warnings": []
+}

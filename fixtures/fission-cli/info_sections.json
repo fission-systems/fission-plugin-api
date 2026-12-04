@@ -1,0 +1,205 @@
+{
+  "command": "info",
+  "contract": "fission-cli/1",
+  "data": [
+    {
+      "executable": false,
+      "file_offset": "0x0",
+      "file_size": 0,
+      "name": "",
+      "readable": false,
+      "virtual_address": "0x0",
+      "virtual_size": 0,
+      "writable": false
+    },
+    {
+      "executable": false,
+      "file_offset": "0x4d8",
+      "file_size": 438,
+      "name": ".debug_loc",
+      "readable": false,
+      "virtual_address": "0x0",
+      "virtual_size": 438,
+      "writable": false
+    },
+    {
+      "executable": false,
+      "file_offset": "0x68e",
+      "file_size": 116,
+      "name": ".debug_abbrev",
+      "readable": false,
+      "virtual_address": "0x0",
+      "virtual_size": 116,
+      "writable": false
+    },
+    {
+      "executable": false,
+      "file_offset": "0x702",
+      "file_size": 366,
+      "name": ".debug_info",
+      "readable": false,
+      "virtual_address": "0x0",
+      "virtual_size": 366,
+      "writable": false
+    },
+    {
+      "executable": false,
+      "file_offset": "0x870",
+      "file_size": 174,
+      "name": ".debug_str",
+      "readable": false,
+      "virtual_address": "0x0",
+      "virtual_size": 174,
+      "writable": false
+    },
+    {
+      "executable": false,
+      "file_offset": "0x91e",
+      "file_size": 58,
+      "name": ".comment",
+      "readable": false,
+      "virtual_address": "0x0",
+      "virtual_size": 58,
+      "writable": false
+    },
+    {
+      "executable": false,
+      "file_offset": "0x958",
+      "file_size": 140,
+      "name": ".debug_line",
+      "readable": false,
+      "virtual_address": "0x0",
+      "virtual_size": 140,
+      "writable": false
+    },
+    {
+      "executable": false,
+      "file_offset": "0x9e8",
+      "file_size": 384,
+      "name": ".symtab",
+      "readable": false,
+      "virtual_address": "0x0",
+      "virtual_size": 384,
+      "writable": false
+    },
+    {
+      "executable": false,
+      "file_offset": "0xb68",
+      "file_size": 182,
+      "name": ".shstrtab",
+      "readable": false,
+      "virtual_address": "0x0",
+      "virtual_size": 182,
+      "writable": false
+    },
+    {
+      "executable": false,
+      "file_offset": "0xc1e",
+      "file_size": 96,
+      "name": ".strtab",
+      "readable": false,
+      "virtual_address": "0x0",
+      "virtual_size": 96,
+      "writable": false
+    },
+    {
+      "executable": false,
+      "file_offset": "0x200",
+      "file_size": 144,
+      "name": ".dynsym",
+      "readable": true,
+      "virtual_address": "0x200",
+      "virtual_size": 144,
+      "writable": false
+    },
+    {
+      "executable": false,
+      "file_offset": "0x290",
+      "file_size": 48,
+      "name": ".gnu.hash",
+      "readable": true,
+      "virtual_address": "0x290",
+      "virtual_size": 48,
+      "writable": false
+    },
+    {
+      "executable": false,
+      "file_offset": "0x2c0",
+      "file_size": 56,
+      "name": ".hash",
+      "readable": true,
+      "virtual_address": "0x2c0",
+      "virtual_size": 56,
+      "writable": false
+    },
+    {
+      "executable": false,
+      "file_offset": "0x2f8",
+      "file_size": 45,
+      "name": ".dynstr",
+      "readable": true,
+      "virtual_address": "0x2f8",
+      "virtual_size": 45,
+      "writable": false
+    },
+    {
+      "executable": false,
+      "file_offset": "0x328",
+      "file_size": 52,
+      "name": ".eh_frame_hdr",
+      "readable": true,
+      "virtual_address": "0x328",
+      "virtual_size": 52,
+      "writable": false
+    },
+    {
+      "executable": false,
+      "file_offset": "0x360",
+      "file_size": 124,
+      "name": ".eh_frame",
+      "readable": true,
+      "virtual_address": "0x360",
+      "virtual_size": 124,
+      "writable": false
+    },
+    {
+      "executable": true,
+      "file_offset": "0x3dc",
+      "file_size": 108,
+      "name": ".text",
+      "readable": true,
+      "virtual_address": "0x103dc",
+      "virtual_size": 108,
+      "writable": false
+    },
+    {
+      "executable": false,
+      "file_offset": "0x448",
+      "file_size": 144,
+      "name": ".dynamic",
+      "readable": true,
+      "virtual_address": "0x20448",
+      "virtual_size": 144,
+      "writable": false
+    },
+    {
+      "executable": false,
+      "file_offset": "0x4d8",
+      "file_size": 0,
+      "name": ".relro_padding",
+      "readable": true,
+      "virtual_address": "0x204d8",
+      "virtual_size": 2856,
+      "writable": false
+    }
+  ],
+  "elapsed_ms": 0,
+  "ok": true,
+  "schema_version": 1,
+  "tool": {
+    "commit": null,
+    "name": "fission_cli",
+    "version": "0.6.0"
+  },
+  "warnings": []
+}

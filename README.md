@@ -2,14 +2,14 @@
 
 A Rust-first, headless plugin SDK and cross-tool compatibility runtime for [Fission](https://github.com/fission-systems/Fission).
 
-**Status: experimental bootstrap (protocol v0).** The goal is to run existing IDA Pro, Ghidra, Binary Ninja and angr scripts with minimal modification, without requiring those products for supported operations. This is not full compatibility or binary ABI emulation.
+**Status: experimental bootstrap (protocol v0).** The goal is to run existing IDA Pro, Ghidra, Binary Ninja, angr and radare2 (r2pipe) scripts with minimal modification, without requiring those products for supported operations. This is not full compatibility or binary ABI emulation.
 
 ## Architecture
 
 ```text
 Existing scripts / native SDK clients
           |             |
- IDA / Ghidra / BN / angr profiles
+ IDA / Ghidra / BN / angr / r2 profiles
           |
  Versioned JSON-lines protocol + capabilities
           |
@@ -18,14 +18,14 @@ Existing scripts / native SDK clients
  Fission analysis engine
 ```
 
-With `--binary`, the host drives Fission's published CLI contract (`fission_cli --contract v1 list|hex ... --json`, contract `fission-cli/1`) for function discovery and mapped byte reads. The Fission release it is checked against is pinned in [`fission.pin.json`](fission.pin.json). All other capabilities must be negotiated. No silent stubs, invented IR, or fabricated analysis results.
+With `--binary`, the host drives Fission's published CLI contract (`fission_cli --contract v1 list|hex|info|strings|disasm|decomp|xrefs ... --json`, contract `fission-cli/1`) for functions, mapped bytes, binary facts, sections, symbols, strings, disassembly, decompilation and cross-references. The Fission release it is checked against is pinned in [`fission.pin.json`](fission.pin.json). All other capabilities must be negotiated. No silent stubs, invented IR, or fabricated analysis results.
 
 ## Quick start
 
 ```sh
 cargo build --workspace
 PYTHONPATH=python python3 -m fission_plugin_api --fixture fixtures/minimal.json --profile ida examples/ida_functions.py
-PYTHONPATH=python python3 -m fission_plugin_api --binary ./target.bin --profile ida examples/ida_functions.py
+PYTHONPATH=python python3 -m fission_plugin_api --binary ./target.bin --profile ida examples/ida_decompile.py
 ```
 
 Set `FISSION_PLUGIN_HOST` to the built host executable if it is not at `target/debug/fission-plugin-host`. Set `FISSION_CLI` to the Fission CLI executable (default: `fission_cli`).
@@ -34,14 +34,26 @@ Run only trusted scripts: the worker is a separate process but **not a security 
 
 ## Current coverage
 
+```sh
+PYTHONPATH=python python3 -m fission_plugin_api --binary ./target.bin --profile r2 examples/r2_functions.py ./target.bin
+```
+
 | Profile | Experimental implementation | Not implemented |
 | --- | --- | --- |
-| IDA Python | idautils.Functions, idc.get_func_name, ida_bytes.get_bytes | plugin lifecycle, Hex-Rays, Qt, native modules |
-| Binary Ninja | BinaryView.functions, get_function_at, read | IL, analysis completion, UI, native modules |
-| Ghidra | Python script globals: currentProgram, getFirstFunction, getFunctionAt, toAddr | JVM/Java APIs, transactions, analyzers, HighFunction |
-| angr | Project(binary), kb.functions lookup | CFG analyses, CLE, SimState, SimProcedure, AIL |
+| IDAPython (`ida`) | idautils (Functions, FuncItems, Segments, Strings, XrefsTo/From, CodeRefs/DataRefs), idc, ida_bytes, ida_funcs, ida_segment, ida_name, ida_xref constants, ida_hexrays.decompile (text), ida_ida, ida_nalt, idaapi | ctree/microcode, UI (ida_kernwin), writes, ordinary-flow xrefs, native modules |
+| Binary Ninja (`binaryninja`) | `bv` global and `binaryninja.load`, functions, callers/callees, sections, segments, strings, symbols, code/data refs, read, get_disassembly | LLIL/MLIL/HLIL, types, writes, UI, native modules |
+| Ghidra (`ghidra`) | FlatProgramAPI globals, Program / FunctionManager / Listing / Memory / ReferenceManager, Function body and call sets, DecompInterface (C text), `pyghidra.open_program` | HighFunction/P-code, language id, transactions, analyzers, Java classes beyond these |
+| angr (`angr`) | Project(active binary, auto_load_libs=False), arch, entry, loader.main_object / memory / find_symbol, kb.functions, CFGFast (knowledge base only), Decompiler(...).codegen.text | CFG graph/model, factory, SimState, SimProcedure, solver, AIL |
+| radare2 (`r2`) | r2pipe.open / cmd / cmdj for: `aa*` `s` `ij` `aflj` `aflc` `afij` `iSj` `iij` `iEj` `izj` `izzj` `pdfj` `pif` `pdj N` `pi N` `pxj N` `p8 N` `pdg` `pdd` `axtj` `axfj` `q`, each with `@ addr` | every other command, `@@` iterators, `;` chains, text listings (`afl`, `pdf`) |
 
-These are small source-level compatibility subsets; real third-party plugin compatibility has not been measured. Unsupported operations raise errors rather than masquerading as successful.
+What every profile shares, because it is one engine underneath:
+
+- Disassembly text is Fission's syntax, and decompiled code is Fission's pseudocode, whichever tool's API asks for it. No profile presents it as Hex-Rays, Ghidra, BN IL, angr AIL or r2ghidra output.
+- Functions, xrefs, strings and sections are Fission's analysis. A function Fission leaves unnamed gets the tool's own placeholder name (`sub_401000`, `FUN_00401000`, `fcn.00401000`), derived from the address alone.
+- Byte-order-dependent reads (`get_wide_dword`, `getInt`, ...) are refused on architectures other than x86, x86-64, ARM and AArch64: the host does not report endianness, so the profile does not guess it.
+- Each method runs one Fission CLI command per session and caches the result; every function's disassembly or decompilation is a separate command. A persistent in-process session is roadmap M1.
+
+These are source-level compatibility subsets; real third-party plugin compatibility has not been measured. Unsupported operations raise errors rather than masquerading as successful.
 
 ## Development
 

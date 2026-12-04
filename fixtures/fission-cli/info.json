@@ -1,0 +1,26 @@
+{
+  "command": "info",
+  "contract": "fission-cli/1",
+  "data": {
+    "arch": "arm64",
+    "bits": 64,
+    "entry": "0x0",
+    "entry_declared": false,
+    "exports": 5,
+    "format": "ELF64",
+    "functions": 5,
+    "image_base": "0x0",
+    "imports": 0,
+    "path": "crates/fission-sleigh/testdata/a64_csel_select.so",
+    "sections": 19
+  },
+  "elapsed_ms": 0,
+  "ok": true,
+  "schema_version": 1,
+  "tool": {
+    "commit": null,
+    "name": "fission_cli",
+    "version": "0.6.0"
+  },
+  "warnings": []
+}

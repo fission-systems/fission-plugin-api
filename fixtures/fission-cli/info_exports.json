@@ -1,0 +1,70 @@
+{
+  "command": "info",
+  "contract": "fission-cli/1",
+  "data": [
+    {
+      "address": "0x103dc",
+      "external_library": null,
+      "is_thunk_like": false,
+      "kind": "code",
+      "name": "sel_zero",
+      "origin": "elf-dynsym",
+      "size": 12,
+      "source_section": ".text",
+      "thunk_target": null
+    },
+    {
+      "address": "0x103e8",
+      "external_library": null,
+      "is_thunk_like": false,
+      "kind": "code",
+      "name": "sel_two",
+      "origin": "elf-dynsym",
+      "size": 12,
+      "source_section": ".text",
+      "thunk_target": null
+    },
+    {
+      "address": "0x103f4",
+      "external_library": null,
+      "is_thunk_like": false,
+      "kind": "code",
+      "name": "sel_inc",
+      "origin": "elf-dynsym",
+      "size": 12,
+      "source_section": ".text",
+      "thunk_target": null
+    },
+    {
+      "address": "0x10400",
+      "external_library": null,
+      "is_thunk_like": false,
+      "kind": "code",
+      "name": "sel_cst",
+      "origin": "elf-dynsym",
+      "size": 20,
+      "source_section": ".text",
+      "thunk_target": null
+    },
+    {
+      "address": "0x10414",
+      "external_library": null,
+      "is_thunk_like": false,
+      "kind": "code",
+      "name": "count_char",
+      "origin": "elf-dynsym",
+      "size": 52,
+      "source_section": ".text",
+      "thunk_target": null
+    }
+  ],
+  "elapsed_ms": 0,
+  "ok": true,
+  "schema_version": 1,
+  "tool": {
+    "commit": null,
+    "name": "fission_cli",
+    "version": "0.6.0"
+  },
+  "warnings": []
+}

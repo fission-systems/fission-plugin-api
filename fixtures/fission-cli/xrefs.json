@@ -1,0 +1,421 @@
+{
+  "command": "xrefs",
+  "contract": "fission-cli/1",
+  "data": {
+    "analysis": {
+      "layers": [
+        {
+          "candidate_units": 5,
+          "completed_units": 5,
+          "layer": "loader",
+          "omitted_units": 0,
+          "records_emitted": 5,
+          "scope": "imports, exports, and strings already exposed by LoadedBinary",
+          "status": "complete_for_scope",
+          "unit": "loader_fact"
+        },
+        {
+          "candidate_units": 0,
+          "completed_units": 0,
+          "layer": "relocation",
+          "omitted_units": 0,
+          "records_emitted": 0,
+          "scope": "structured relocation rows and legacy relocation use-sites already exposed by LoadedBinary",
+          "status": "complete_for_scope",
+          "unit": "loader_fact"
+        },
+        {
+          "candidate_units": 0,
+          "completed_units": 0,
+          "layer": "symbol_table",
+          "omitted_units": 0,
+          "records_emitted": 0,
+          "scope": "global symbols already exposed by LoadedBinary",
+          "status": "complete_for_scope",
+          "unit": "loader_fact"
+        },
+        {
+          "candidate_units": 8,
+          "completed_units": 8,
+          "layer": "disassembly",
+          "omitted_units": 0,
+          "records_emitted": 11,
+          "scope": "file-backed executable sections decoded linearly, plus aligned pointer-sized slots in readable non-executable file-backed sections",
+          "status": "complete_for_scope",
+          "unit": "executable_or_pointer_data_section"
+        },
+        {
+          "candidate_units": 0,
+          "completed_units": 0,
+          "layer": "pcode",
+          "omitted_units": 0,
+          "records_emitted": 0,
+          "scope": "all discovered non-import functions; completion requires a nonzero complete file-backed extent, a bounded terminal p-code lift, and successful value-set analysis",
+          "status": "not_requested",
+          "unit": "discovered_function"
+        }
+      ]
+    },
+    "refs": [
+      {
+        "confidence": "Medium",
+        "evidence": {
+          "layer": "disassembly",
+          "note": "operand_index=-1; data"
+        },
+        "id": 0,
+        "kind": "data_read",
+        "source": {
+          "address": 544,
+          "category": {
+            "data": {
+              "section": ".dynsym"
+            }
+          }
+        },
+        "target": {
+          "address": 66524
+        }
+      },
+      {
+        "confidence": "Medium",
+        "evidence": {
+          "layer": "disassembly",
+          "note": "operand_index=-1; data"
+        },
+        "id": 1,
+        "kind": "data_read",
+        "source": {
+          "address": 568,
+          "category": {
+            "data": {
+              "section": ".dynsym"
+            }
+          }
+        },
+        "target": {
+          "address": 66536
+        }
+      },
+      {
+        "confidence": "Medium",
+        "evidence": {
+          "layer": "disassembly",
+          "note": "operand_index=-1; data"
+        },
+        "id": 2,
+        "kind": "data_read",
+        "source": {
+          "address": 592,
+          "category": {
+            "data": {
+              "section": ".dynsym"
+            }
+          }
+        },
+        "target": {
+          "address": 66548
+        }
+      },
+      {
+        "confidence": "Medium",
+        "evidence": {
+          "layer": "disassembly",
+          "note": "operand_index=-1; data"
+        },
+        "id": 3,
+        "kind": "data_read",
+        "source": {
+          "address": 616,
+          "category": {
+            "data": {
+              "section": ".dynsym"
+            }
+          }
+        },
+        "target": {
+          "address": 66560
+        }
+      },
+      {
+        "confidence": "Medium",
+        "evidence": {
+          "layer": "disassembly",
+          "note": "operand_index=-1; data"
+        },
+        "id": 4,
+        "kind": "data_read",
+        "source": {
+          "address": 640,
+          "category": {
+            "data": {
+              "section": ".dynsym"
+            }
+          }
+        },
+        "target": {
+          "address": 66580
+        }
+      },
+      {
+        "confidence": "High",
+        "evidence": {
+          "layer": "loader",
+          "note": "Exported symbol",
+          "symbol_name": "sel_zero"
+        },
+        "id": 5,
+        "kind": "export_ref",
+        "source": {
+          "address": 66524,
+          "category": {
+            "loader_metadata": {
+              "label": "export_entry"
+            }
+          }
+        },
+        "target": {
+          "address": 66524,
+          "symbol": "sel_zero"
+        }
+      },
+      {
+        "confidence": "High",
+        "evidence": {
+          "layer": "loader",
+          "note": "Exported symbol",
+          "symbol_name": "sel_two"
+        },
+        "id": 6,
+        "kind": "export_ref",
+        "source": {
+          "address": 66536,
+          "category": {
+            "loader_metadata": {
+              "label": "export_entry"
+            }
+          }
+        },
+        "target": {
+          "address": 66536,
+          "symbol": "sel_two"
+        }
+      },
+      {
+        "confidence": "High",
+        "evidence": {
+          "layer": "loader",
+          "note": "Exported symbol",
+          "symbol_name": "sel_inc"
+        },
+        "id": 7,
+        "kind": "export_ref",
+        "source": {
+          "address": 66548,
+          "category": {
+            "loader_metadata": {
+              "label": "export_entry"
+            }
+          }
+        },
+        "target": {
+          "address": 66548,
+          "symbol": "sel_inc"
+        }
+      },
+      {
+        "confidence": "High",
+        "evidence": {
+          "layer": "loader",
+          "note": "Exported symbol",
+          "symbol_name": "sel_cst"
+        },
+        "id": 8,
+        "kind": "export_ref",
+        "source": {
+          "address": 66560,
+          "category": {
+            "loader_metadata": {
+              "label": "export_entry"
+            }
+          }
+        },
+        "target": {
+          "address": 66560,
+          "symbol": "sel_cst"
+        }
+      },
+      {
+        "confidence": "High",
+        "evidence": {
+          "layer": "loader",
+          "note": "Exported symbol",
+          "symbol_name": "count_char"
+        },
+        "id": 9,
+        "kind": "export_ref",
+        "source": {
+          "address": 66580,
+          "category": {
+            "loader_metadata": {
+              "label": "export_entry"
+            }
+          }
+        },
+        "target": {
+          "address": 66580,
+          "symbol": "count_char"
+        }
+      },
+      {
+        "confidence": "Medium",
+        "evidence": {
+          "layer": "disassembly",
+          "note": "operand_index=0; conditional_jump; sleigh_kind=BranchTarget"
+        },
+        "id": 10,
+        "kind": "conditional_jump",
+        "source": {
+          "address": 66584,
+          "category": {
+            "instruction": {
+              "enclosing_function": 66580
+            }
+          }
+        },
+        "target": {
+          "address": 66624
+        }
+      },
+      {
+        "confidence": "Medium",
+        "evidence": {
+          "layer": "disassembly",
+          "note": "operand_index=0; conditional_jump; sleigh_kind=BranchTarget"
+        },
+        "id": 11,
+        "kind": "conditional_jump",
+        "source": {
+          "address": 66616,
+          "category": {
+            "instruction": {
+              "enclosing_function": 66580
+            }
+          }
+        },
+        "target": {
+          "address": 66604
+        }
+      },
+      {
+        "confidence": "Medium",
+        "evidence": {
+          "layer": "disassembly",
+          "note": "operand_index=-1; data"
+        },
+        "id": 12,
+        "kind": "data_read",
+        "source": {
+          "address": 132208,
+          "category": {
+            "data": {
+              "section": ".dynamic"
+            }
+          }
+        },
+        "target": {
+          "address": 512
+        }
+      },
+      {
+        "confidence": "Medium",
+        "evidence": {
+          "layer": "disassembly",
+          "note": "operand_index=-1; data"
+        },
+        "id": 13,
+        "kind": "data_read",
+        "source": {
+          "address": 132240,
+          "category": {
+            "data": {
+              "section": ".dynamic"
+            }
+          }
+        },
+        "target": {
+          "address": 760
+        }
+      },
+      {
+        "confidence": "Medium",
+        "evidence": {
+          "layer": "disassembly",
+          "note": "operand_index=-1; data"
+        },
+        "id": 14,
+        "kind": "data_read",
+        "source": {
+          "address": 132272,
+          "category": {
+            "data": {
+              "section": ".dynamic"
+            }
+          }
+        },
+        "target": {
+          "address": 656
+        }
+      },
+      {
+        "confidence": "Medium",
+        "evidence": {
+          "layer": "disassembly",
+          "note": "operand_index=-1; data"
+        },
+        "id": 15,
+        "kind": "data_read",
+        "source": {
+          "address": 132288,
+          "category": {
+            "data": {
+              "section": ".dynamic"
+            }
+          }
+        },
+        "target": {
+          "address": 704
+        }
+      }
+    ],
+    "summary": {
+      "by_kind": {
+        "conditional_jump": 2,
+        "data_read": 9,
+        "export_ref": 5
+      },
+      "by_layer": {
+        "disassembly": 11,
+        "loader": 5
+      },
+      "calls": 0,
+      "data": 9,
+      "exports": 5,
+      "globals": 0,
+      "imports": 0,
+      "jumps": 2,
+      "relocations": 0,
+      "strings": 0,
+      "total": 16
+    }
+  },
+  "elapsed_ms": 0,
+  "ok": true,
+  "schema_version": 1,
+  "tool": {
+    "commit": null,
+    "name": "fission_cli",
+    "version": "0.6.0"
+  },
+  "warnings": []
+}

@@ -20,6 +20,8 @@ CLI = os.environ.get("FISSION_CLI")
 TARGET = os.environ.get("FISSION_CONTRACT_TARGET", CLI)
 PIN = json.loads((ROOT / "fission.pin.json").read_text())
 CANONICAL = re.compile(r"^0x(0|[1-9a-f][0-9a-f]*)$")
+CAPABILITIES = {"functions.list", "memory.read", "binary.info", "sections.list", "imports.list", "exports.list",
+                "strings.list", "disasm.function", "disasm.range", "decompile.function", "xrefs.to", "xrefs.from"}
 
 
 def cli_json(*args):
@@ -62,6 +64,34 @@ class PublishedContract(unittest.TestCase):
         self.assertEqual(data["properties"]["bytes"]["type"], "string")
 
 
+    def required(self, schema, *fields):
+        for field in fields:
+            self.assertIn(field, schema["required"], schema)
+
+    def test_info_payloads(self):
+        whole, sections, symbols = self.payload("info")["anyOf"][:3]
+        self.required(whole, "format", "arch", "bits", "entry", "image_base")
+        self.assertIn("entry_declared", whole["properties"])
+        self.required(sections["items"], "name", "virtual_address", "virtual_size", "file_offset", "file_size",
+                      "readable", "writable", "executable")
+        self.required(symbols["items"], "address", "name", "kind", "external_library")
+
+    def test_strings_disasm_decomp_xrefs_payloads(self):
+        self.required(self.payload("strings")["oneOf"][0]["items"], "string", "file_offset", "section")
+        function, window = self.payload("disasm")["oneOf"]
+        self.required(function, "function", "instructions")
+        self.required(function["properties"]["function"], "address")
+        self.required(window["items"], "address", "bytes", "instruction")
+        rows = self.payload("decomp")["anyOf"][0]["items"]
+        self.required(rows, "address", "name")
+        self.assertIn("code", rows["properties"])
+        self.assertIn("error", rows["properties"])
+        ref = self.payload("xrefs")["properties"]["refs"]["items"]
+        self.required(ref, "kind", "source", "target")
+        self.required(ref["properties"]["source"], "address")
+        self.assertEqual(ref["properties"]["source"]["properties"]["address"]["type"], "integer")
+
+
 @unittest.skipUnless(CLI, "set FISSION_CLI to a fission_cli executable")
 class LiveHost(unittest.TestCase):
     """The host, driven over the wire, against the real CLI."""
@@ -72,7 +102,7 @@ class LiveHost(unittest.TestCase):
     def test_functions_and_reads(self):
         with self.client() as client:
             self.assertEqual(client.hello["backend"], "fission-cli")
-            self.assertEqual(sorted(client.capabilities), ["functions.list", "memory.read"])
+            self.assertEqual(set(client.capabilities), CAPABILITIES)
             functions = client.functions()
             self.assertTrue(functions)
             for row in functions:
@@ -83,6 +113,47 @@ class LiveHost(unittest.TestCase):
             start = int(sized["address"], 16)
             self.assertEqual(len(client.read(start, 4)), 4)
             self.assertEqual(client.read(start, 0), b"")
+
+    def test_analysis_methods(self):
+        with self.client() as client:
+            info = client.info()
+            self.assertIn(info["bits"], (16, 32, 64))
+            self.assertRegex(info["image_base"], CANONICAL)
+            self.assertTrue(info["entry"] is None or CANONICAL.match(info["entry"]))
+            sections = client.sections()
+            self.assertTrue(any(s["executable"] for s in sections))
+            for row in client.imports() + client.exports():
+                self.assertRegex(row["address"], CANONICAL)
+            for row in client.strings():
+                self.assertTrue(row["address"] is None or CANONICAL.match(row["address"]))
+
+            sized = next(f for f in client.functions() if f["size"] >= 4)
+            start = int(sized["address"], 16)
+            listing = client.disasm_function(start + 1)
+            self.assertEqual(listing["function"], sized)
+            first = listing["instructions"][0]
+            self.assertEqual(first["address"], sized["address"])
+            self.assertTrue(first["bytes"] and first["text"])
+            self.assertEqual(client.disasm_range(start, 1), [first])
+            with self.assertRaises(ProtocolError) as cm:
+                client.decompile(0xffffffffff000000)
+            self.assertEqual(cm.exception.code, "not_found")
+            for row in client.xrefs_from(int(first["address"], 16)) + client.xrefs_to(start):
+                self.assertRegex(row["from"], CANONICAL)
+                self.assertIn(row["origin"], ("instruction", "data", "loader_metadata", "unknown"))
+
+    def test_decompile_one_function(self):
+        with self.client() as client:
+            sized = next(f for f in client.functions() if f["size"] >= 4)
+            try:
+                code = client.decompile(int(sized["address"], 16))
+            except ProtocolError as exc:
+                # A function Fission cannot decompile is a valid answer;
+                # anything else is a contract failure.
+                self.assertEqual(exc.code, "analysis_failed", exc)
+            else:
+                self.assertEqual(code["address"], sized["address"])
+                self.assertTrue(code["code"])
 
     def test_unmapped_address(self):
         codes = {c["code"] for c in cli_json("schema", "--error-codes")["error_codes"]}

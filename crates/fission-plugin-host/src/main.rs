@@ -1,129 +1,99 @@
 //! Read-only reference host. Production Fission integration is a later milestone.
 //!
-//! The `--binary` backend speaks Fission's published CLI contract
-//! (`fission_cli --contract v1 ... --json`, contract id pinned in
-//! `fission.pin.json`). Every field read here is listed in docs/PROTOCOL.md
-//! and checked against a real Fission release by `tests/test_fission_contract.py`.
-use fission_plugin_protocol::{address, parse_address, Error, Function, Outcome, Request, Response, MAX_READ, VERSION};
+//! The `--binary` backend speaks Fission's published CLI contract; see
+//! `fission.rs`. The `--fixture` backend serves a JSON file for reproducible
+//! conformance tests and advertises only what the file provides.
+mod fission;
+
+use fission::{backend_error, contract_data};
+use fission_plugin_protocol::{
+    address, parse_address, BinaryInfo, Decompiled, Error, Function, FunctionDisassembly, Instruction, Outcome,
+    Request, Response, Section, StringItem, Symbol, Xref, MAX_DISASM, MAX_READ, VERSION,
+};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::{cell::OnceCell, env, fs, io::{self, BufRead, Write}, process::Command};
-
-/// The Fission release and CLI contract this host is written against.
-const PIN: &str = include_str!("../../../fission.pin.json");
-
-#[derive(Deserialize)]
-struct Pin {
-    contract: String,
-    schema_version: u64,
-}
-
-fn pin() -> Pin {
-    serde_json::from_str(PIN).expect("fission.pin.json is valid")
-}
+use std::{
+    cell::OnceCell,
+    env, fs,
+    io::{self, BufRead, Write},
+    process::Command,
+};
 
 #[derive(Deserialize)]
 struct Fixture {
     functions: Vec<Function>,
     base: String,
     bytes: Vec<u8>,
+    info: Option<BinaryInfo>,
+    sections: Option<Vec<Section>>,
+    imports: Option<Vec<Symbol>>,
+    exports: Option<Vec<Symbol>>,
+    strings: Option<Vec<StringItem>>,
+    /// Every instruction of the image, in address order.
+    instructions: Option<Vec<Instruction>>,
+    decompiled: Option<Vec<Decompiled>>,
+    xrefs: Option<Vec<Xref>>,
+}
+
+/// One analysis result per session: the binary does not change while the
+/// host runs, and Fission re-derives each of these from scratch per call.
+#[derive(Default)]
+struct Cache {
+    functions: OnceCell<Vec<Function>>,
+    info: OnceCell<BinaryInfo>,
+    sections: OnceCell<Vec<Section>>,
+    imports: OnceCell<Vec<Symbol>>,
+    exports: OnceCell<Vec<Symbol>>,
+    strings: OnceCell<Vec<StringItem>>,
+    xrefs: OnceCell<Vec<Xref>>,
 }
 
 enum Backend {
     Fixture(Fixture),
-    Fission { cli: String, binary: String, functions: OnceCell<Vec<Function>> },
+    Fission { cli: String, binary: String, cache: Cache },
 }
 
-fn backend_error(message: impl Into<String>) -> Error {
-    Error::new("backend", message)
+fn cached<T: Clone>(cell: &OnceCell<T>, compute: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
+    if let Some(value) = cell.get() {
+        return Ok(value.clone());
+    }
+    let value = compute()?;
+    Ok(cell.get_or_init(|| value).clone())
 }
 
-/// Check a `--contract v1` envelope and return its `data`.
-///
-/// An envelope from another contract or payload version is refused rather
-/// than read field by field: a renamed field would otherwise surface as a
-/// confusing parse error, or not at all.
-fn contract_data(envelope: Value) -> Result<Value, Error> {
-    let pin = pin();
-    if envelope["contract"] != pin.contract.as_str() {
-        return Err(backend_error(format!(
-            "Fission CLI speaks contract {}, this host expects {}", envelope["contract"], pin.contract
-        )));
-    }
-    if envelope["ok"] != true {
-        let error = &envelope["error"];
-        let message = error["message"].as_str().unwrap_or("Fission CLI failed").to_string();
-        // Fission's stable code for an address no section stores bytes for.
-        if error["code"] == "address_unmapped" {
-            return Err(Error::new("unmapped", message));
-        }
-        return Err(backend_error(format!("{}: {message}", error["code"])));
-    }
-    if envelope["schema_version"] != pin.schema_version {
-        return Err(backend_error(format!(
-            "Fission CLI payload schema_version {}, this host expects {}",
-            envelope["schema_version"], pin.schema_version
-        )));
-    }
-    Ok(envelope["data"].clone())
+fn missing(what: &str) -> Error {
+    Error::new("unsupported", format!("this fixture has no {what}"))
 }
 
-/// `list --json` data: an array of rows, `address` a canonical hex string.
-fn parse_functions(data: Value) -> Result<Vec<Function>, Error> {
-    #[derive(Deserialize)]
-    struct Row { address: String, name: String, size: u64 }
-    let rows: Vec<Row> = serde_json::from_value(data)
-        .map_err(|e| backend_error(format!("unexpected list payload: {e}")))?;
-    rows.into_iter()
-        .map(|row| {
-            parse_address(&row.address).map_err(|e| backend_error(e.message))?;
-            Ok(Function { address: row.address, name: row.name, size: row.size })
-        })
-        .collect()
+fn not_found(addr: u64) -> Error {
+    Error::new("not_found", format!("no function contains {}", address(addr)))
 }
 
-/// `hex --json` data. A read stops at the end of its section, so fewer bytes
-/// than asked for means the range is not wholly mapped.
-fn parse_read(data: Value, addr: u64, size: usize) -> Result<Vec<u8>, Error> {
-    #[derive(Deserialize)]
-    struct Read { address: String, length: usize, bytes: String }
-    let read: Read = serde_json::from_value(data)
-        .map_err(|e| backend_error(format!("unexpected hex payload: {e}")))?;
-    if parse_address(&read.address).map_err(|e| backend_error(e.message))? != addr {
-        return Err(backend_error("hex answered for a different address"));
-    }
-    let bytes = decode_hex(&read.bytes)?;
-    if bytes.len() != read.length {
-        return Err(backend_error("hex length disagrees with its bytes"));
-    }
-    if bytes.len() != size {
-        return Err(Error::new("unmapped", "range is not wholly mapped"));
-    }
-    Ok(bytes)
+fn address_param(req: &Request) -> Result<u64, Error> {
+    let text = req.params["address"]
+        .as_str()
+        .ok_or_else(|| Error::new("invalid_params", "expected an address"))?;
+    parse_address(text)
 }
 
-fn decode_hex(text: &str) -> Result<Vec<u8>, Error> {
-    let bad = || backend_error("hex bytes are not lowercase hexadecimal pairs");
-    if text.len() % 2 != 0 {
-        return Err(bad());
-    }
-    text.as_bytes()
-        .chunks(2)
-        .map(|pair| {
-            let pair = std::str::from_utf8(pair).map_err(|_| bad())?;
-            if pair.bytes().any(|b| b.is_ascii_uppercase()) {
-                return Err(bad());
-            }
-            u8::from_str_radix(pair, 16).map_err(|_| bad())
-        })
-        .collect()
+fn sized_param(req: &Request, name: &str, max: u64) -> Result<u64, Error> {
+    req.params[name]
+        .as_u64()
+        .filter(|n| *n <= max)
+        .ok_or_else(|| Error::new("invalid_params", format!("expected {name} <= {max}")))
 }
 
-fn read_params(req: &Request) -> Result<(u64, usize), Error> {
-    let invalid = || Error::new("invalid_params", "expected address and size <= MAX_READ");
-    let addr = parse_address(req.params["address"].as_str().ok_or_else(invalid)?)?;
-    let size = req.params["size"].as_u64().filter(|n| *n <= MAX_READ as u64).ok_or_else(invalid)? as usize;
-    Ok((addr, size))
+fn start(function: &Function) -> u64 {
+    parse_address(&function.address).expect("function addresses are canonical")
+}
+
+/// The function whose extent holds `addr`. A function of unknown size (0)
+/// holds only its entry.
+fn containing(functions: &[Function], addr: u64) -> Option<&Function> {
+    functions.iter().find(|f| {
+        let s = start(f);
+        addr >= s && addr - s < f.size.max(1)
+    })
 }
 
 impl Backend {
@@ -141,17 +111,45 @@ impl Backend {
         contract_data(envelope)
     }
 
+    fn capabilities(&self) -> Vec<&'static str> {
+        let mut caps = vec!["functions.list", "memory.read"];
+        let all = [
+            "binary.info",
+            "sections.list",
+            "imports.list",
+            "exports.list",
+            "strings.list",
+            "disasm.function",
+            "disasm.range",
+            "decompile.function",
+            "xrefs.to",
+            "xrefs.from",
+        ];
+        match self {
+            Self::Fission { .. } => caps.extend(all),
+            Self::Fixture(f) => {
+                let has = [
+                    f.info.is_some(),
+                    f.sections.is_some(),
+                    f.imports.is_some(),
+                    f.exports.is_some(),
+                    f.strings.is_some(),
+                    f.instructions.is_some(),
+                    f.instructions.is_some(),
+                    f.decompiled.is_some(),
+                    f.xrefs.is_some(),
+                    f.xrefs.is_some(),
+                ];
+                caps.extend(all.iter().zip(has).filter(|(_, has)| *has).map(|(cap, _)| *cap));
+            }
+        }
+        caps
+    }
+
     fn functions(&self) -> Result<Vec<Function>, Error> {
         match self {
             Self::Fixture(f) => Ok(f.functions.clone()),
-            Self::Fission { functions, .. } => {
-                // The binary does not change during a session; discover once.
-                if let Some(cached) = functions.get() {
-                    return Ok(cached.clone());
-                }
-                let found = parse_functions(self.run(&["list"])?)?;
-                Ok(functions.get_or_init(|| found).clone())
-            }
+            Self::Fission { cache, .. } => cached(&cache.functions, || fission::parse_functions(self.run(&["list"])?)),
         }
     }
 
@@ -169,29 +167,195 @@ impl Backend {
                     return Ok(Vec::new());
                 }
                 let (addr_text, count) = (address(addr), size.to_string());
-                parse_read(self.run(&["hex", "--addr", &addr_text, "--count", &count])?, addr, size)
+                fission::parse_read(self.run(&["hex", "--addr", &addr_text, "--count", &count])?, addr, size)
             }
         }
+    }
+
+    fn info(&self) -> Result<BinaryInfo, Error> {
+        match self {
+            Self::Fixture(f) => f.info.clone().ok_or_else(|| missing("info")),
+            Self::Fission { cache, .. } => cached(&cache.info, || fission::parse_info(self.run(&["info"])?)),
+        }
+    }
+
+    fn sections(&self) -> Result<Vec<Section>, Error> {
+        match self {
+            Self::Fixture(f) => f.sections.clone().ok_or_else(|| missing("sections")),
+            Self::Fission { cache, .. } => {
+                cached(&cache.sections, || fission::parse_sections(self.run(&["info", "--sections"])?))
+            }
+        }
+    }
+
+    fn imports(&self) -> Result<Vec<Symbol>, Error> {
+        match self {
+            Self::Fixture(f) => f.imports.clone().ok_or_else(|| missing("imports")),
+            Self::Fission { cache, .. } => {
+                cached(&cache.imports, || fission::parse_symbols(self.run(&["info", "--imports"])?))
+            }
+        }
+    }
+
+    fn exports(&self) -> Result<Vec<Symbol>, Error> {
+        match self {
+            Self::Fixture(f) => f.exports.clone().ok_or_else(|| missing("exports")),
+            Self::Fission { cache, .. } => {
+                cached(&cache.exports, || fission::parse_symbols(self.run(&["info", "--exports"])?))
+            }
+        }
+    }
+
+    fn strings(&self) -> Result<Vec<StringItem>, Error> {
+        match self {
+            Self::Fixture(f) => f.strings.clone().ok_or_else(|| missing("strings")),
+            Self::Fission { cache, .. } => cached(&cache.strings, || fission::parse_strings(self.run(&["strings"])?)),
+        }
+    }
+
+    fn xrefs(&self) -> Result<Vec<Xref>, Error> {
+        match self {
+            Self::Fixture(f) => f.xrefs.clone().ok_or_else(|| missing("xrefs")),
+            Self::Fission { cache, .. } => cached(&cache.xrefs, || fission::parse_xrefs(self.run(&["xrefs"])?)),
+        }
+    }
+
+    /// The function holding `addr`, by this session's function list. Both
+    /// backends resolve through it, so "no function here" is `not_found`
+    /// and never a backend-specific failure.
+    fn function_at(&self, addr: u64) -> Result<Function, Error> {
+        containing(&self.functions()?, addr).cloned().ok_or_else(|| not_found(addr))
+    }
+
+    fn disasm_function(&self, addr: u64) -> Result<FunctionDisassembly, Error> {
+        let function = self.function_at(addr)?;
+        match self {
+            Self::Fixture(f) => {
+                let all = f.instructions.as_ref().ok_or_else(|| missing("instructions"))?;
+                let begin = start(&function);
+                let instructions = all
+                    .iter()
+                    .filter(|i| {
+                        let a = parse_address(&i.address).expect("canonical");
+                        a >= begin && a - begin < function.size.max(1)
+                    })
+                    .cloned()
+                    .collect();
+                Ok(FunctionDisassembly { function, instructions })
+            }
+            Self::Fission { .. } => {
+                let entry = function.address.clone();
+                let (chosen, instructions) =
+                    fission::parse_disasm_function(self.run(&["disasm", "--function", "--addr", &entry])?)?;
+                if chosen != entry {
+                    return Err(backend_error(format!(
+                        "disasm chose the function at {chosen}, the function list puts {} at {entry}",
+                        address(addr)
+                    )));
+                }
+                // A function of unknown size (0) lists up to where Fission's
+                // linear walk stopped; that listing is Fission's, not a guess.
+                Ok(FunctionDisassembly { function, instructions })
+            }
+        }
+    }
+
+    fn disasm_range(&self, addr: u64, count: u64) -> Result<Vec<Instruction>, Error> {
+        if count == 0 {
+            return Ok(Vec::new());
+        }
+        match self {
+            Self::Fixture(f) => {
+                let all = f.instructions.as_ref().ok_or_else(|| missing("instructions"))?;
+                let first = all
+                    .iter()
+                    .position(|i| i.address == address(addr))
+                    .ok_or_else(|| Error::new("not_found", format!("no instruction starts at {}", address(addr))))?;
+                Ok(all[first..].iter().take(count as usize).cloned().collect())
+            }
+            Self::Fission { .. } => {
+                let rows = fission::parse_disasm_range(self.run(&[
+                    "disasm",
+                    "--addr",
+                    &address(addr),
+                    "-n",
+                    &count.to_string(),
+                ])?)?;
+                if rows.first().map(|i| i.address.as_str()) != Some(address(addr).as_str()) {
+                    return Err(backend_error("disasm did not start at the requested address"));
+                }
+                Ok(rows)
+            }
+        }
+    }
+
+    fn decompile(&self, addr: u64) -> Result<Decompiled, Error> {
+        let function = self.function_at(addr)?;
+        let code = match self {
+            Self::Fixture(f) => f
+                .decompiled
+                .as_ref()
+                .ok_or_else(|| missing("decompiled code"))?
+                .iter()
+                .find(|d| d.address == function.address)
+                .cloned()
+                .ok_or_else(|| Error::new("analysis_failed", "the fixture has no code for this function"))?,
+            Self::Fission { .. } => fission::parse_decompiled(self.run(&["decomp", "--addr", &function.address])?)?,
+        };
+        if code.address != function.address {
+            return Err(backend_error(format!(
+                "decomp answered for {}, the function list puts {} at {}",
+                code.address,
+                address(addr),
+                function.address
+            )));
+        }
+        Ok(code)
     }
 
     fn call(&self, req: &Request) -> Result<Value, Error> {
         if req.version != VERSION {
             return Err(Error::new("version_mismatch", "only protocol v0 is supported"));
         }
-        match req.method.as_str() {
+        let method = req.method.as_str();
+        if method != "hello" && !self.capabilities().contains(&method) {
+            return Err(Error::new("unsupported", format!("unknown or unavailable method {method}")));
+        }
+        match method {
             "hello" => {
                 let name = match self {
                     Self::Fixture(_) => "fixture",
                     Self::Fission { .. } => "fission-cli",
                 };
-                Ok(json!({"backend": name, "capabilities": ["functions.list", "memory.read"]}))
+                Ok(json!({"backend": name, "capabilities": self.capabilities()}))
             }
             "functions.list" => Ok(json!(self.functions()?)),
             "memory.read" => {
-                let (addr, size) = read_params(req)?;
+                let addr = address_param(req)?;
+                let size = sized_param(req, "size", MAX_READ as u64)? as usize;
                 Ok(json!(self.read(addr, size)?))
             }
-            _ => Err(Error::new("unsupported", format!("unknown method {}", req.method))),
+            "binary.info" => Ok(json!(self.info()?)),
+            "sections.list" => Ok(json!(self.sections()?)),
+            "imports.list" => Ok(json!(self.imports()?)),
+            "exports.list" => Ok(json!(self.exports()?)),
+            "strings.list" => Ok(json!(self.strings()?)),
+            "disasm.function" => Ok(json!(self.disasm_function(address_param(req)?)?)),
+            "disasm.range" => {
+                let addr = address_param(req)?;
+                Ok(json!(self.disasm_range(addr, sized_param(req, "count", MAX_DISASM)?)?))
+            }
+            "decompile.function" => Ok(json!(self.decompile(address_param(req)?)?)),
+            "xrefs.to" | "xrefs.from" => {
+                let target = address(address_param(req)?);
+                let rows: Vec<Xref> = self
+                    .xrefs()?
+                    .into_iter()
+                    .filter(|x| if method == "xrefs.to" { x.to.as_ref() == Some(&target) } else { x.from == target })
+                    .collect();
+                Ok(json!(rows))
+            }
+            _ => unreachable!("capabilities() lists only handled methods"),
         }
     }
 }
@@ -203,7 +367,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         [flag, binary] if flag == "--binary" => Backend::Fission {
             cli: env::var("FISSION_CLI").unwrap_or_else(|_| "fission_cli".into()),
             binary: binary.clone(),
-            functions: OnceCell::new(),
+            cache: Cache::default(),
         },
         _ => return Err("usage: fission-plugin-host (--fixture FILE | --binary FILE)".into()),
     };
@@ -222,66 +386,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// Envelopes recorded from a real `fission_cli` (trimmed), so the parsing is
-/// checked without one. `tests/test_fission_contract.py` checks the live CLI.
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn recorded(name: &str) -> Value {
-        let path = format!("{}/../../fixtures/fission-cli/{name}.json", env!("CARGO_MANIFEST_DIR"));
-        serde_json::from_str(&fs::read_to_string(&path).expect(&path)).expect("recorded envelope is JSON")
+    fn function(address: &str, size: u64) -> Function {
+        Function { address: address.into(), name: String::new(), size }
     }
 
     #[test]
-    fn list_rows_become_functions() {
-        let functions = parse_functions(contract_data(recorded("list")).unwrap()).unwrap();
-        assert_eq!(functions.len(), 3);
-        assert_eq!(functions[0].address, "0x103dc");
-        assert_eq!(functions[0].name, "sel_zero");
-        assert_eq!(functions[0].size, 12);
-    }
-
-    #[test]
-    fn a_whole_read_decodes() {
-        let bytes = parse_read(contract_data(recorded("hex")).unwrap(), 0x10414, 8).unwrap();
-        assert_eq!(bytes, [0x09, 0x00, 0x40, 0x39, 0x49, 0x01, 0x00, 0x34]);
-    }
-
-    #[test]
-    fn a_short_read_is_unmapped() {
-        let data = contract_data(recorded("hex_short")).unwrap();
-        assert_eq!(parse_read(data, 0x10414, 1 << 20).unwrap_err().code, "unmapped");
-    }
-
-    #[test]
-    fn an_unmapped_address_error_maps_to_unmapped() {
-        assert_eq!(contract_data(recorded("hex_address_unmapped")).unwrap_err().code, "unmapped");
-        // Fission releases before the `address_unmapped` code report it as
-        // `unclassified`; that stays a backend error rather than a guess.
-        assert_eq!(contract_data(recorded("hex_unmapped_unclassified")).unwrap_err().code, "backend");
-    }
-
-    #[test]
-    fn another_contract_or_schema_version_is_refused() {
-        let mut other = recorded("hex");
-        other["contract"] = json!("fission-cli/2");
-        assert_eq!(contract_data(other).unwrap_err().code, "backend");
-        let mut newer = recorded("hex");
-        newer["schema_version"] = json!(2);
-        assert_eq!(contract_data(newer).unwrap_err().code, "backend");
-    }
-
-    #[test]
-    fn the_old_object_shape_is_rejected() {
-        let old = json!({"functions": [{"addr": 4096, "name": "main", "size": 2}], "analyzing": false});
-        assert_eq!(parse_functions(old).unwrap_err().code, "backend");
-    }
-
-    #[test]
-    fn non_canonical_hex_is_rejected() {
-        assert!(decode_hex("0A").is_err());
-        assert!(decode_hex("0").is_err());
-        assert_eq!(decode_hex("").unwrap(), Vec::<u8>::new());
+    fn containment_uses_the_extent_and_an_unknown_size_holds_only_the_entry() {
+        let functions = [function("0x1000", 0x10), function("0x2000", 0)];
+        assert_eq!(containing(&functions, 0x100f).map(|f| f.address.as_str()), Some("0x1000"));
+        assert!(containing(&functions, 0x1010).is_none());
+        assert_eq!(containing(&functions, 0x2000).map(|f| f.address.as_str()), Some("0x2000"));
+        assert!(containing(&functions, 0x2001).is_none());
+        assert!(containing(&[function("0xffffffffffffffff", 2)], 0).is_none());
     }
 }

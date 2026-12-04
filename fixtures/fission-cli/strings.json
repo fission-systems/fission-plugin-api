@@ -1,0 +1,55 @@
+{
+  "command": "strings",
+  "contract": "fission-cli/1",
+  "data": [
+    {
+      "address": "0x2f9",
+      "file_offset": "0x2f9",
+      "section": ".dynstr",
+      "string": "sel_zero"
+    },
+    {
+      "address": "0x302",
+      "file_offset": "0x302",
+      "section": ".dynstr",
+      "string": "sel_two"
+    },
+    {
+      "address": "0x30a",
+      "file_offset": "0x30a",
+      "section": ".dynstr",
+      "string": "sel_inc"
+    },
+    {
+      "address": "0x312",
+      "file_offset": "0x312",
+      "section": ".dynstr",
+      "string": "sel_cst"
+    },
+    {
+      "address": "0x31a",
+      "file_offset": "0x31a",
+      "section": ".dynstr",
+      "string": "count_char"
+    },
+    {
+      "file_offset": "0x91e",
+      "section": ".comment",
+      "string": "Homebrew clang version 20.1.8"
+    },
+    {
+      "file_offset": "0x93c",
+      "section": ".comment",
+      "string": "Linker: Homebrew LLD 20.1.8"
+    }
+  ],
+  "elapsed_ms": 0,
+  "ok": true,
+  "schema_version": 1,
+  "tool": {
+    "commit": null,
+    "name": "fission_cli",
+    "version": "0.6.0"
+  },
+  "warnings": []
+}
