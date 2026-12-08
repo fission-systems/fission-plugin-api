@@ -1,6 +1,6 @@
 # RFC 0001: one protocol for consumers and providers
 
-- **Status:** Draft. Needs the owner's decision on the open questions in section 12.
+- **Status:** Accepted, 2026-12-08. The owner accepted Q1–Q12 as recommended (section 12).
 - **Date:** 2026-12-08
 - **Scope:** this repository (protocol v1, the SDKs, the reference host, two
   standard namespaces). The Fission-side hooks in section 8 are a sketch only;
@@ -726,6 +726,9 @@ Milestones (this repository first, Fission second):
 Each question has a recommended answer. The draft above assumes the
 recommendation.
 
+**Decision (2026-12-08):** the owner accepted Q1–Q12 as recommended. The
+answers below are the decisions.
+
 1. **Q1. Does Fission depend on `fission-plugin-protocol`, or keep its own
    copy of the wire types?**
    - **Recommended:** depend on it, pinned by version. It is first-party,
@@ -793,7 +796,9 @@ recommendation.
     and says removing or changing an error code needs a major, but it does
     not say whether *adding* one is minor. Section 8 needs two
     (`provider_unavailable`, `provider_failed`).
-    - **Recommended:** state in `VERSIONING.md`, before 1.0.0, that new
-      error codes are minor and that clients must treat an unknown code as a
-      generic failure. The alternative is to reuse an existing code and put
+    - **Recommended:** state in `VERSIONING.md` that new error codes are
+      minor and that clients must treat an unknown code as a generic
+      failure. The note lands in Fission's post-1.0 versioning-discipline
+      PR, before any provider error code ships (Fission's main holds still
+      until the v1.0.0 tag). The alternative is to reuse an existing code and put
       the detail in the `error` object.

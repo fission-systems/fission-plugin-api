@@ -9,4 +9,4 @@ implement it.
 
 | # | Title | Status |
 |---|---|---|
-| [0001](0001-general-extension-protocol.md) | One protocol for consumers and providers | Draft |
+| [0001](0001-general-extension-protocol.md) | One protocol for consumers and providers | Accepted, 2026-12-08 (owner accepted Q1–Q12 as recommended) |
