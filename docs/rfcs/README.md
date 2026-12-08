@@ -1,0 +1,12 @@
+# RFCs
+
+Design changes to the protocol, its namespaces or the SDKs start here. An RFC
+is a numbered Markdown file (`NNNN-short-title.md`) with a status line:
+`Draft`, `Accepted`, `Rejected` or `Superseded by NNNN`. Merging an RFC
+needs the owner's approval. Accepting one does not change the protocol by
+itself: [PROTOCOL.md](../PROTOCOL.md) and the schemas change in the PRs that
+implement it.
+
+| # | Title | Status |
+|---|---|---|
+| [0001](0001-general-extension-protocol.md) | One protocol for consumers and providers | Draft |

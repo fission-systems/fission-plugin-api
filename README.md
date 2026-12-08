@@ -71,5 +71,6 @@ Fission's CLI contract is the source of truth. CI downloads the pinned Fission r
 - [Wire protocol](docs/PROTOCOL.md)
 - [Roadmap and conformance gates](docs/ROADMAP.md)
 - [Compatibility matrix](docs/COMPATIBILITY.md)
+- [RFCs](docs/rfcs/README.md), including [0001: one protocol for consumers and providers](docs/rfcs/0001-general-extension-protocol.md) (draft)
 
 This repository is separate from Fission's internal `fission-plugin` crate and the pseudocode post-processing `fission-plugins` project. License: Apache-2.0. Third-party plugins retain their own licenses.
