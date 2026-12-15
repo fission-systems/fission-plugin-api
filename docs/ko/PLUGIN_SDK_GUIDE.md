@@ -23,6 +23,10 @@
   호환 프로필을 실행하는 얇은 클라이언트입니다. 향후 독립 Python SDK는
   `fission-python` 저장소로 분리하고, 이 저장소의 언어 독립적 프로토콜만
   공유하는 것을 권장합니다.
+- **바이트 순서와 xref 출처**: `binary.info`의 선택적 `endianness`를 우선
+  사용하고, ARM/AArch64처럼 양쪽 바이트 순서를 지원하는 아키텍처는 명시적인
+  값이 없으면 다중 바이트 읽기를 거부합니다. 프로필의 참조 필터는
+  `instruction`/`data` 출처만 표시합니다.
 - **아직 구현되지 않은 것**: Fission Core 측 provider runner, manifest 설치와
   권한 집행, OS 샌드박스, 요청 타임아웃/중단 후 강제 종료, 분석 DB 쓰기와
   트랜잭션은 RFC 0001의 후속 마일스톤입니다.
@@ -79,6 +83,10 @@ Fission 분석 엔진
 - 잘못된 프레임이나 알림 규칙 위반은 세션을 종료합니다. 프레임이 수신자의
   `max_frame_bytes`를 넘으면 `resource_exhausted`로 세션을 종료합니다.
   참조 호스트의 한도는 1 MiB이며 16 MiB를 넘는 프레임은 읽지 않습니다.
+  큰 목록 결과는 `analysis/1`의 `paging` 기능과 `analysis.page` 메서드로
+  페이지 단위로 전송하며, Rust/Python 클라이언트는 자동으로 페이지를 모아
+  반환합니다. 직접 목록 메서드를 호출해 프레임 한도를 넘으면 크기를 키우는
+  대신 `resource_exhausted`를 반환합니다.
 - 오류 코드는 `version_mismatch`, `invalid_params`, `unmapped`, `not_found`,
   `analysis_failed`, `timeout`, `unsupported`, `backend`, `transport`와 v1
   추가 코드(`cancelled`, `permission_denied`, `resource_exhausted`,

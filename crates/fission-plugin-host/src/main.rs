@@ -385,6 +385,85 @@ impl Backend {
         Ok(code)
     }
 
+    fn capabilities_v1(&self) -> Vec<&'static str> {
+        let mut caps = self.capabilities();
+        caps.push("analysis.page");
+        caps
+    }
+
+    fn filtered_xrefs(&self, method: &str, addr: u64) -> Result<Vec<Xref>, Error> {
+        let target = address(addr);
+        Ok(self
+            .xrefs()?
+            .into_iter()
+            .filter(|x| {
+                if method == "xrefs.to" {
+                    x.to.as_ref() == Some(&target)
+                } else {
+                    x.from == target
+                }
+            })
+            .collect())
+    }
+
+    fn analysis_page(&self, params: &Value) -> Result<Value, Error> {
+        let method = params["method"]
+            .as_str()
+            .ok_or_else(|| Error::new("invalid_params", "expected a pageable method name"))?;
+        let offset = match params.get("offset") {
+            None | Some(Value::Null) => 0,
+            Some(value) => value
+                .as_u64()
+                .ok_or_else(|| Error::new("invalid_params", "expected nonnegative offset"))?,
+        };
+        let limit = match params.get("limit") {
+            None | Some(Value::Null) => PAGE_MAX_ITEMS,
+            Some(value) => value
+                .as_u64()
+                .filter(|n| (1..=PAGE_MAX_ITEMS).contains(n))
+                .ok_or_else(|| {
+                    Error::new(
+                        "invalid_params",
+                        format!("expected limit between 1 and {PAGE_MAX_ITEMS}"),
+                    )
+                })?,
+        };
+        let rows = match method {
+            "functions.list" => json!(self.functions()?),
+            "sections.list" => json!(self.sections()?),
+            "imports.list" => json!(self.imports()?),
+            "exports.list" => json!(self.exports()?),
+            "strings.list" => json!(self.strings()?),
+            "xrefs.to" | "xrefs.from" => {
+                let addr = address_param(params)?;
+                json!(self.filtered_xrefs(method, addr)?)
+            }
+            other => {
+                return Err(Error::new(
+                    "invalid_params",
+                    format!("{other} is not pageable"),
+                ));
+            }
+        };
+        if !matches!(method, "xrefs.to" | "xrefs.from")
+            && params.get("address").is_some_and(|value| !value.is_null())
+        {
+            return Err(Error::new(
+                "invalid_params",
+                "address is only valid for xrefs.to and xrefs.from",
+            ));
+        }
+        page(rows, offset, limit)
+    }
+
+    fn dispatch_v1(&self, method: &str, params: &Value) -> Result<Value, Error> {
+        if method == "analysis.page" {
+            self.analysis_page(params)
+        } else {
+            self.dispatch(method, params)
+        }
+    }
+
     fn dispatch(&self, method: &str, params: &Value) -> Result<Value, Error> {
         if method != "hello" && !self.capabilities().contains(&method) {
             return Err(Error::new(
@@ -415,18 +494,7 @@ impl Backend {
             }
             "decompile.function" => Ok(json!(self.decompile(address_param(params)?)?)),
             "xrefs.to" | "xrefs.from" => {
-                let target = address(address_param(params)?);
-                let rows: Vec<Xref> = self
-                    .xrefs()?
-                    .into_iter()
-                    .filter(|x| {
-                        if method == "xrefs.to" {
-                            x.to.as_ref() == Some(&target)
-                        } else {
-                            x.from == target
-                        }
-                    })
-                    .collect();
+                let rows = self.filtered_xrefs(method, address_param(params)?)?;
                 Ok(json!(rows))
             }
             _ => unreachable!("capabilities() lists only handled methods"),
@@ -435,6 +503,21 @@ impl Backend {
 }
 
 const ANALYSIS_NAMESPACE: &str = "analysis";
+const PAGE_MAX_ITEMS: u64 = 256;
+
+fn page(rows: Value, offset: u64, limit: u64) -> Result<Value, Error> {
+    let rows = rows
+        .as_array()
+        .ok_or_else(|| backend_error("page source is not an array"))?;
+    let total = rows.len();
+    let start = usize::try_from(offset).unwrap_or(usize::MAX).min(total);
+    let end = start.saturating_add(limit as usize).min(total);
+    let next = if end < total { Some(end as u64) } else { None };
+    Ok(json!({
+        "items": rows[start..end],
+        "next_offset": next,
+    }))
+}
 
 fn allowed_params(method: &str) -> Option<&'static [&'static str]> {
     Some(match method {
@@ -443,6 +526,7 @@ fn allowed_params(method: &str) -> Option<&'static [&'static str]> {
         "memory.read" => &["address", "size"],
         "disasm.function" | "decompile.function" | "xrefs.to" | "xrefs.from" => &["address"],
         "disasm.range" => &["address", "count"],
+        "analysis.page" => &["method", "offset", "limit", "address"],
         "$/shutdown" => &[],
         _ => return None,
     })
@@ -470,10 +554,13 @@ fn v1_hello(backend: &Backend, params: &HelloParams) -> Result<HelloV1Result, Er
     }
     let protocol = negotiate_protocol(&params.protocol, VERSION_V1, VERSION_V1)?;
     let capabilities: Vec<String> = backend
-        .capabilities()
+        .capabilities_v1()
         .into_iter()
         .map(str::to_string)
         .collect();
+    let mut features = BTreeMap::new();
+    features.insert("paging".into(), json!(true));
+    features.insert("max_page_items".into(), json!(PAGE_MAX_ITEMS));
     Ok(HelloV1Result {
         protocol,
         peer: Peer {
@@ -485,7 +572,7 @@ fn v1_hello(backend: &Backend, params: &HelloParams) -> Result<HelloV1Result, Er
             version: VERSION_V1,
             methods: capabilities.clone(),
             notifications: Vec::new(),
-            features: BTreeMap::new(),
+            features,
         }],
         capabilities,
         limits: Limits::default(),
@@ -638,7 +725,7 @@ impl Session {
         }
         let result = match allowed_params(&req.method) {
             Some(allowed) => check_params(&req.params, allowed)
-                .and_then(|_| backend.dispatch(&req.method, &req.params)),
+                .and_then(|_| backend.dispatch_v1(&req.method, &req.params)),
             None => Err(Error::new(
                 "unsupported",
                 format!("unknown method {}", req.method),

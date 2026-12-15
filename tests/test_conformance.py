@@ -12,7 +12,8 @@ HOST = os.environ.get("FISSION_PLUGIN_HOST", str(ROOT / "target/debug" / ("fissi
 FIXTURE = str(ROOT / "fixtures/minimal.json")
 BARE = str(ROOT / "fixtures/bare.json")
 ALL = {"functions.list", "memory.read", "binary.info", "sections.list", "imports.list", "exports.list",
-       "strings.list", "disasm.function", "disasm.range", "decompile.function", "xrefs.to", "xrefs.from"}
+       "strings.list", "disasm.function", "disasm.range", "decompile.function", "xrefs.to", "xrefs.from",
+       "analysis.page"}
 
 
 def run_script(profile, source, fixture=FIXTURE, examples=None):
@@ -60,7 +61,8 @@ class Host(unittest.TestCase):
 
     def test_a_fixture_advertises_only_what_it_holds(self):
         with Client([HOST, "--fixture", BARE]) as client:
-            self.assertEqual(set(client.capabilities), {"functions.list", "memory.read"})
+            self.assertEqual(set(client.capabilities),
+                             {"functions.list", "memory.read", "analysis.page"})
             with self.assertRaises(ProtocolError) as cm:
                 client.call("binary.info")
             self.assertEqual(cm.exception.code, "unsupported")

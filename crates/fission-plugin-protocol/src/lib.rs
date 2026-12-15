@@ -171,6 +171,9 @@ pub struct BinaryInfo {
     pub bits: u32,
     pub entry: Option<String>,
     pub image_base: String,
+    /// Explicit byte order (`little` or `big`) when the engine reports it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endianness: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -352,6 +355,15 @@ pub struct HelloV1Result {
     pub namespaces: Vec<NamespaceInfo>,
     pub capabilities: Vec<String>,
     pub limits: Limits,
+}
+
+/// One page of a potentially large analysis list.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Page<T> {
+    pub items: Vec<T>,
+    /// Offset of the next page, or `None` when this is the last page.
+    #[serde(default)]
+    pub next_offset: Option<u64>,
 }
 
 /// Pick the highest protocol version both sides support.

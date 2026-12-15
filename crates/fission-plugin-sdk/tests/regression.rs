@@ -52,6 +52,39 @@ fn unknown_error_codes_are_normalized_without_losing_data() {
 }
 
 #[test]
+fn large_v1_lists_use_analysis_page_when_advertised() {
+    let responses = concat!(
+        r#"{"version":1,"id":0,"result":{"protocol":1,"peer":{"name":"fixture","version":"0.1.0"},"namespaces":[{"name":"analysis","version":1,"methods":["functions.list","analysis.page"],"features":{"paging":true,"max_page_items":2}}],"capabilities":["functions.list","analysis.page"],"limits":{"max_frame_bytes":1048576,"max_in_flight":1}}}"#,
+        "\n",
+        r#"{"version":1,"id":1,"result":{"items":[{"address":"0x401000","name":"a","size":16,"name_is_generic":false},{"address":"0x401010","name":"b","size":16,"name_is_generic":false}],"next_offset":2}}"#,
+        "\n",
+        r#"{"version":1,"id":2,"result":{"items":[{"address":"0x401020","name":"c","size":16,"name_is_generic":false}],"next_offset":null}}"#,
+        "\n"
+    );
+    let mut writer = Vec::new();
+    let mut client = Client::v1(Cursor::new(responses.as_bytes()), &mut writer);
+    client.hello_v1(hello_params()).unwrap();
+    let functions = client.functions().unwrap();
+    assert_eq!(
+        functions
+            .iter()
+            .map(|f| f.name.as_str())
+            .collect::<Vec<_>>(),
+        ["a", "b", "c"]
+    );
+    let sent = String::from_utf8(writer).unwrap();
+    let lines: Vec<&str> = sent.lines().collect();
+    assert_eq!(lines.len(), 3);
+    let page: serde_json::Value = serde_json::from_str(lines[1]).unwrap();
+    assert_eq!(page["method"], "analysis.page");
+    assert_eq!(page["params"]["method"], "functions.list");
+    assert_eq!(page["params"]["limit"], 2);
+    assert_eq!(page["params"]["offset"], 0);
+    let second: serde_json::Value = serde_json::from_str(lines[2]).unwrap();
+    assert_eq!(second["params"]["offset"], 2);
+}
+
+#[test]
 fn notifications_are_queued_in_order_and_do_not_consume_the_response() {
     let responses = concat!(
         "{\"version\":1,\"method\":\"$/log\",\"params\":{\"level\":\"info\",\"message\":\"one\"}}\n",

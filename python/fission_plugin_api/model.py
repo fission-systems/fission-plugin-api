@@ -15,14 +15,14 @@ DATA_KINDS = frozenset({"data_read", "data_write", "string_ref"})
 #: Xref kinds that a disassembler would call a reference. The rest
 #: (`export_ref`, `import_ref`, `global_symbol`, `relocation`, `unknown`)
 #: are loader facts in Fission's index and are not shown as references, nor
-#: is any row whose origin is `loader_metadata` (a string table entry
-#: "referring" to itself).
+#: is any row whose origin is not `instruction` or `data` (for example
+#: `loader_metadata` or an unknown origin).
 REFERENCE_KINDS = CODE_KINDS | DATA_KINDS
 
-#: Byte order per Fission architecture name. Fission's `binary.info` does not
-#: report endianness, so multi-byte reads are refused for anything else
-#: rather than guessed.
-LITTLE_ENDIAN_ARCHES = frozenset({"x86", "x86_64", "arm", "arm64"})
+#: Architectures whose byte order is fixed by definition. ARM and AArch64
+#: support both byte orders, so they need an explicit `endianness` in
+#: `binary.info` rather than a guess from the architecture name.
+FIXED_LITTLE_ENDIAN_ARCHES = frozenset({"x86", "x86_64"})
 
 
 def _int(text):
@@ -164,9 +164,14 @@ class Program:
         return _int(self.info()["image_base"])
 
     def byteorder(self):
-        if self.arch not in LITTLE_ENDIAN_ARCHES:
-            raise ProtocolError("unsupported", f"byte order of {self.arch} is not reported by the host")
-        return "little"
+        explicit = self.info().get("endianness")
+        if explicit in ("little", "big"):
+            return explicit
+        if explicit is not None:
+            raise ProtocolError("unsupported", f"unknown byte order {explicit!r} reported by the host")
+        if self.arch in FIXED_LITTLE_ENDIAN_ARCHES:
+            return "little"
+        raise ProtocolError("unsupported", f"byte order of {self.arch} is not reported by the host")
 
     # -- functions ------------------------------------------------------------
 
@@ -307,7 +312,7 @@ class Program:
 
     @staticmethod
     def _is_reference(xref, kinds):
-        return xref.kind in kinds and xref.origin != "loader_metadata"
+        return xref.kind in kinds and xref.origin in ("instruction", "data")
 
     def xrefs_to(self, address, kinds=REFERENCE_KINDS):
         rows = self._once(("to", address), lambda: self.client.xrefs_to(address))

@@ -1,4 +1,4 @@
-use fission_plugin_protocol::{Error, Notification, Outcome, Request, Response};
+use fission_plugin_protocol::{Error, Notification, Outcome, Page, Request, Response};
 use serde_json::json;
 
 #[test]
@@ -46,5 +46,25 @@ fn v1_notification_and_response_wire_shapes_are_stable() {
     assert_eq!(
         serde_json::to_string(&response).unwrap(),
         r#"{"version":1,"id":4,"result":{}}"#
+    );
+}
+
+#[test]
+fn analysis_page_wire_shape_is_stable() {
+    let page = Page {
+        items: vec![json!({"address": "0x401000"})],
+        next_offset: Some(256),
+    };
+    assert_eq!(
+        serde_json::to_string(&page).unwrap(),
+        r#"{"items":[{"address":"0x401000"}],"next_offset":256}"#
+    );
+    let last = Page {
+        items: Vec::<serde_json::Value>::new(),
+        next_offset: None,
+    };
+    assert_eq!(
+        serde_json::to_string(&last).unwrap(),
+        r#"{"items":[],"next_offset":null}"#
     );
 }
