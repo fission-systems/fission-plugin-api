@@ -2,7 +2,7 @@
 
 A Rust-first, headless plugin SDK and cross-tool compatibility runtime for [Fission](https://github.com/fission-systems/Fission).
 
-**Status: experimental bootstrap (protocol v0).** The goal is to run existing IDA Pro, Ghidra, Binary Ninja, angr and radare2 (r2pipe) scripts with minimal modification, without requiring those products for supported operations. This is not full compatibility or binary ABI emulation.
+**Status: experimental (protocol v0 and v1).** Protocol v1 (RFC 0001) adds version negotiation, namespaces, notifications and lifecycle methods while keeping v0 sessions byte-compatible. The goal is to run existing IDA Pro, Ghidra, Binary Ninja, angr and radare2 (r2pipe) scripts with minimal modification, without requiring those products for supported operations. This is not full compatibility or binary ABI emulation.
 
 ## Architecture
 
@@ -72,5 +72,6 @@ Fission's CLI contract is the source of truth. CI downloads the pinned Fission r
 - [Roadmap and conformance gates](docs/ROADMAP.md)
 - [Compatibility matrix](docs/COMPATIBILITY.md)
 - [RFCs](docs/rfcs/README.md), including [0001: one protocol for consumers and providers](docs/rfcs/0001-general-extension-protocol.md) (accepted)
+- [플러그인 SDK 개발자 가이드 (한국어)](docs/ko/PLUGIN_SDK_GUIDE.md)
 
 This repository is separate from Fission's internal `fission-plugin` crate and the pseudocode post-processing `fission-plugins` project. License: Apache-2.0. Third-party plugins retain their own licenses.
