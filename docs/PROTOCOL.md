@@ -59,3 +59,145 @@ Every call is `fission_cli --contract v1 --no-db COMMAND BINARY ... --json`. `in
 Every envelope must carry `contract: "fission-cli/1"`; a successful one must carry `schema_version: 1`, or the call fails with `backend`. A `hex` read stops at the end of its section, so `length < size` is reported as `unmapped`. Fission's `address_unmapped` error maps to `unmapped`, `all_items_failed` (a decompilation that produced nothing) to `analysis_failed`, and `function_timeout` to `timeout`. Fission v0.6.0 and earlier have no `address_unmapped` code and report an unmapped address as `unclassified`, which surfaces here as `backend`.
 
 Error codes: version_mismatch, invalid_params, unmapped, not_found, analysis_failed, timeout, unsupported, backend, transport (client-side). Clients must negotiate capability before use; hosts still enforce it. No arbitrary execution or mutation RPC.
+
+# Wire protocol v1
+
+Protocol v1 is a superset of v0 (RFC 0001, accepted). A v1 host still serves
+v0 byte for byte when the first request has `version: 0`. The reference host
+serves `analysis/1` over v1; the Rust SDK and Python client try v1 first and
+reconnect once as v0 when a peer answers `version_mismatch`.
+
+## Framing
+
+- One UTF-8 JSON object per line, `\n` terminated. Logs go to stderr.
+- Every message carries `version: 1`.
+- Message kinds:
+
+  | Kind | `id` | `method` | `result` or `error` |
+  | --- | --- | --- | --- |
+  | request | yes | yes | no |
+  | response | yes | no | exactly one |
+  | notification | no | yes | no |
+
+- Each peer numbers its own requests from 0. A response echoes the request
+  `id`. Notifications are delivered in order and never receive a response.
+- The reference host reads one request at a time (`max_in_flight: 1`).
+  A frame above the receiver's `max_frame_bytes` ends the session with
+  `resource_exhausted`. The reference host accepts at most 1 MiB and refuses
+  to read frames above 16 MiB.
+- A malformed line ends the session. Addresses remain canonical lowercase
+  hex strings; bytes in new namespaces use lowercase hex strings (v0
+  `memory.read` keeps its JSON number array).
+
+## Version selection and v0 compatibility
+
+The first request fixes the session version:
+
+| First request | Outcome |
+| --- | --- |
+| `version: 0` | The whole session is v0. Responses carry `version: 0`; `hello` is optional; no notifications or peer requests. |
+| `version: 1` method `hello` | The `hello` result selects protocol 1. |
+| `version: 1` other method | `invalid_params`, then the connection closes. |
+| any other version | `version_mismatch` in a `version: 0` response; no session is opened. |
+
+A v1 client that reaches a v0-only peer gets `version_mismatch` for its v1
+`hello`, closes that connection, reconnects (restarting the child process),
+and continues as a v0 client. Versions are never mixed on one connection.
+
+## `hello` (v1)
+
+Request:
+
+```json
+{"version":1,"id":0,"method":"hello","params":{
+  "protocol":{"min":1,"max":1},
+  "peer":{"name":"fission_cli","version":"1.0.0"},
+  "wants":[{"namespace":"analysis","versions":[1]}],
+  "offers":[],
+  "limits":{"max_frame_bytes":1048576,"max_in_flight":1}}}
+```
+
+Response:
+
+```json
+{"version":1,"id":0,"result":{
+  "protocol":1,
+  "peer":{"name":"fixture","version":"0.1.0"},
+  "namespaces":[{"name":"analysis","version":1,
+    "methods":["functions.list","memory.read","..."],
+    "notifications":[],"features":{}}],
+  "capabilities":["functions.list","memory.read","..."],
+  "limits":{"max_frame_bytes":1048576,"max_in_flight":1}}}
+```
+
+- `protocol` is the union range the caller accepts; the highest common
+  version is selected. A non-overlapping range is `version_mismatch`; an
+  invalid range (`min` 0 or `min > max`) is `invalid_params`.
+- `wants` is advisory. The responder lists everything it serves; the caller
+  refuses the session if a namespace it needs is absent.
+- `capabilities` repeats every method name as a flat list, so simple v0-style
+  clients can still test membership.
+- Each side's `limits` is the most it accepts. The effective frame cap in each
+  direction is the receiver's value.
+- Unknown fields in `hello` params are rejected with `invalid_params`.
+
+## Namespaces and tolerance
+
+- A namespace has a lowercase name and one integer major version. Methods are
+  `<namespace>.<name>`. A new major gets suffixed method names (`debug2.*`)
+  and may be served beside the old one.
+- Changes within a major are additive: new method advertised in `methods`,
+  new optional parameter advertised through `features`, new result field, new
+  `features` key.
+- A caller ignores unknown result fields. A callee rejects unknown
+  parameters with `invalid_params` (a silently ignored flag would be worse
+  than an error).
+- v0 methods keep their v0 names and meaning as namespace `analysis/1`:
+  `functions.list`, `memory.read`, `binary.info`, `sections.list`,
+  `imports.list`, `exports.list`, `strings.list`, `disasm.function`,
+  `disasm.range`, `decompile.function`, `xrefs.to`, `xrefs.from`.
+- `$` is reserved for protocol methods; unprefixed names belong to the
+  standard namespaces; `x-<vendor>.` is for private experiments.
+
+## Protocol methods
+
+| Method | Kind | Meaning |
+| --- | --- | --- |
+| `$/cancel` | notification | Best-effort request to cancel request `id`. The request is still answered once. The synchronous reference host finishes its current call before reading it. |
+| `$/progress` | notification | Informational progress for a request that passed `progress_token`. |
+| `$/log` | notification | Structured diagnostics. stderr remains available. |
+| `$/shutdown` | request | Finish or cancel outstanding work, answer `{}`, then exit. |
+
+The reference host accepts and ignores notifications. A notification before a
+v1 session is established, or with the wrong version, ends the session. A
+second `hello` after the handshake returns `bad_state`.
+
+## Errors
+
+v1 keeps every v0 code and adds:
+
+| Code | Meaning |
+| --- | --- |
+| `cancelled` | The request was cancelled before it finished. |
+| `permission_denied` | The callee needs a permission it was not granted. |
+| `resource_exhausted` | A frame, output, memory or rate cap was hit. |
+| `bad_state` | The method is not valid in the current state. |
+| `target` | The remote side a provider fronts failed. |
+
+`error` may carry an optional `data` object with structured detail. Callers
+must tolerate unknown error codes and treat them as `backend`; the Python
+client keeps the original in `ProtocolError.raw_code` and the Rust SDK
+normalizes it in `Error::normalized`.
+
+## Conformance
+
+Wire transcripts live under `tests/transcripts/<namespace>/*.jsonl`. Each
+line is one turn: `send` is the exact JSON message; `expect` (omitted for
+notifications) is compared recursively, with extra response fields ignored and
+an illustrative field marked `"$ignore"`. `tests/transcript_runner.py` replays
+them against the fixture host. `tests/test_protocol_v1.py` adds negative
+controls for a non-`hello` first request, an unknown parameter, an oversized
+frame, a protocol-range mismatch and a v0-only peer fallback. Provider
+manifests, permissions and confinement are specified in RFC 0001 section 6
+and belong to the provider runner milestone; the reference host enforces only
+the frame cap and honest error reporting today.

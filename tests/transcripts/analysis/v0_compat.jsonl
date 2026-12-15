@@ -1,0 +1,4 @@
+{"send":{"version":0,"id":0,"method":"hello","params":{}},"expect":{"version":0,"id":0,"result":{"backend":"fixture","capabilities":["functions.list","memory.read","binary.info","sections.list","imports.list","exports.list","strings.list","disasm.function","disasm.range","decompile.function","xrefs.to","xrefs.from"]}}}
+{"send":{"version":0,"id":1,"method":"functions.list","params":{}},"expect":{"version":0,"id":1,"result":[{"address":"0x401000","name":"main","size":6,"name_is_generic":false},{"address":"0x401006","name":"helper","size":1,"name_is_generic":false},{"address":"0x401007","name":"sub_401007","size":1,"name_is_generic":true}]}}
+{"send":{"version":1,"id":2,"method":"functions.list","params":{}},"expect":{"version":0,"id":2,"error":{"code":"version_mismatch","message":"session is protocol v0"}}}
+{"send":{"version":0,"id":3,"method":"memory.read","params":{"address":"0x401000","size":2}},"expect":{"version":0,"id":3,"result":[232,1]}}

@@ -22,4 +22,6 @@ The CLI bridge reads Fission's `--contract v1` envelope (`fission-cli/1`, `schem
 
 ## Security / licensing
 
+Protocol v1 (accepted RFC 0001) keeps this boundary and adds `hello` version negotiation, versioned namespaces (`analysis/1` keeps the v0 method names), notifications, `$/*` lifecycle methods and the v1 error vocabulary. The reference host, Rust SDK and Python client support both v1 and the v0 session rules; provider manifests, permissions, confinement and the Fission-side runner remain future work.
+
 Use independently authored shims against documented public interfaces. Do not redistribute proprietary SDK binaries, headers or plugin code without permission. Each plugin retains its license. Native binary plugins and GUI-dependent plugins are out of scope for v0. No product license bypass is intended.

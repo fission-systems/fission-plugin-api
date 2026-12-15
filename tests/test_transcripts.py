@@ -1,0 +1,16 @@
+import unittest
+
+from transcript_runner import all_transcripts, replay
+
+
+class Transcripts(unittest.TestCase):
+    def test_analysis_transcripts(self):
+        transcripts = all_transcripts()
+        self.assertTrue(transcripts, "no transcripts found")
+        for transcript in transcripts:
+            with self.subTest(transcript=str(transcript)):
+                replay(transcript)
+
+
+if __name__ == "__main__":
+    unittest.main()
