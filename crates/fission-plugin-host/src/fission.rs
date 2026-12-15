@@ -29,7 +29,8 @@ pub fn backend_error(message: impl Into<String>) -> Error {
 }
 
 fn payload<T: for<'de> Deserialize<'de>>(command: &str, data: Value) -> Result<T, Error> {
-    serde_json::from_value(data).map_err(|e| backend_error(format!("unexpected {command} payload: {e}")))
+    serde_json::from_value(data)
+        .map_err(|e| backend_error(format!("unexpected {command} payload: {e}")))
 }
 
 fn canonical(text: &str) -> Result<String, Error> {
@@ -52,12 +53,18 @@ pub fn contract_data(envelope: Value) -> Result<Value, Error> {
     }
     if envelope["ok"] != true {
         let error = &envelope["error"];
-        let message = error["message"].as_str().unwrap_or("Fission CLI failed").to_string();
+        let message = error["message"]
+            .as_str()
+            .unwrap_or("Fission CLI failed")
+            .to_string();
         return Err(match error["code"].as_str() {
             // An address no section stores bytes for.
             Some("address_unmapped") => Error::new("unmapped", message),
             // The analysis ran and produced nothing for the one item asked.
-            Some("all_items_failed") => Error::new("analysis_failed", first_item_error(&envelope["data"]).unwrap_or(message)),
+            Some("all_items_failed") => Error::new(
+                "analysis_failed",
+                first_item_error(&envelope["data"]).unwrap_or(message),
+            ),
             Some("function_timeout") => Error::new("timeout", message),
             code => backend_error(format!("{}: {message}", code.unwrap_or("unknown"))),
         });
@@ -73,7 +80,8 @@ pub fn contract_data(envelope: Value) -> Result<Value, Error> {
 
 fn first_item_error(data: &Value) -> Option<String> {
     let rows = data.as_array().or_else(|| data["functions"].as_array())?;
-    rows.iter().find_map(|row| row["error"].as_str().map(str::to_string))
+    rows.iter()
+        .find_map(|row| row["error"].as_str().map(str::to_string))
 }
 
 /// `list` data: an array of rows, `address` a canonical hex string.
@@ -122,7 +130,7 @@ pub fn parse_read(data: Value, addr: u64, size: usize) -> Result<Vec<u8>, Error>
 
 pub fn decode_hex(text: &str) -> Result<Vec<u8>, Error> {
     let bad = || backend_error("hex bytes are not lowercase hexadecimal pairs");
-    if text.len() % 2 != 0 {
+    if !text.len().is_multiple_of(2) {
         return Err(bad());
     }
     text.as_bytes()
@@ -205,7 +213,14 @@ pub fn parse_symbols(data: Value) -> Result<Vec<Symbol>, Error> {
     }
     let rows: Vec<Row> = payload("info --imports/--exports", data)?;
     rows.into_iter()
-        .map(|r| Ok(Symbol { address: canonical(&r.address)?, name: r.name, kind: r.kind, library: r.external_library }))
+        .map(|r| {
+            Ok(Symbol {
+                address: canonical(&r.address)?,
+                name: r.name,
+                kind: r.kind,
+                library: r.external_library,
+            })
+        })
         .collect()
 }
 
@@ -245,7 +260,11 @@ struct InstructionRow {
 
 fn instruction(row: InstructionRow) -> Result<Instruction, Error> {
     let bytes = decode_hex(&row.bytes.split(' ').collect::<String>())?;
-    Ok(Instruction { address: canonical(&row.address)?, bytes, text: row.instruction })
+    Ok(Instruction {
+        address: canonical(&row.address)?,
+        bytes,
+        text: row.instruction,
+    })
 }
 
 /// `disasm --addr A -n N` data: an array of instruction rows.
@@ -274,7 +293,10 @@ pub fn parse_disasm_function(data: Value) -> Result<(String, Vec<Instruction>), 
     let body: Body = payload("disasm --function", data)?;
     Ok((
         canonical(&body.function.address)?,
-        body.instructions.into_iter().map(instruction).collect::<Result<_, _>>()?,
+        body.instructions
+            .into_iter()
+            .map(instruction)
+            .collect::<Result<_, _>>()?,
     ))
 }
 
@@ -290,7 +312,10 @@ pub fn parse_decompiled(data: Value) -> Result<Decompiled, Error> {
     }
     let mut rows: Vec<Row> = payload("decomp", data)?;
     if rows.len() != 1 {
-        return Err(backend_error(format!("decomp returned {} rows for one address", rows.len())));
+        return Err(backend_error(format!(
+            "decomp returned {} rows for one address",
+            rows.len()
+        )));
     }
     let row = rows.remove(0);
     let address = canonical(&row.address)?;
@@ -348,9 +373,15 @@ pub fn parse_xrefs(data: Value) -> Result<Vec<Xref>, Error> {
         .map(|r| {
             let category = r.source.category;
             let origin = match &category {
-                Some(Category { instruction: Some(_), .. }) => "instruction",
+                Some(Category {
+                    instruction: Some(_),
+                    ..
+                }) => "instruction",
                 Some(Category { data: Some(_), .. }) => "data",
-                Some(Category { loader_metadata: Some(_), .. }) => "loader_metadata",
+                Some(Category {
+                    loader_metadata: Some(_),
+                    ..
+                }) => "loader_metadata",
                 _ => "unknown",
             };
             Xref {
@@ -358,7 +389,10 @@ pub fn parse_xrefs(data: Value) -> Result<Vec<Xref>, Error> {
                 to: r.target.address.map(address),
                 kind: r.kind,
                 origin: origin.into(),
-                function: category.and_then(|c| c.instruction).and_then(|i| i.enclosing_function).map(address),
+                function: category
+                    .and_then(|c| c.instruction)
+                    .and_then(|i| i.enclosing_function)
+                    .map(address),
             }
         })
         .collect())
@@ -373,8 +407,12 @@ mod tests {
     use std::fs;
 
     fn recorded(name: &str) -> Value {
-        let path = format!("{}/../../fixtures/fission-cli/{name}.json", env!("CARGO_MANIFEST_DIR"));
-        serde_json::from_str(&fs::read_to_string(&path).expect(&path)).expect("recorded envelope is JSON")
+        let path = format!(
+            "{}/../../fixtures/fission-cli/{name}.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        serde_json::from_str(&fs::read_to_string(&path).expect(&path))
+            .expect("recorded envelope is JSON")
     }
 
     fn data(name: &str) -> Value {
@@ -401,7 +439,11 @@ mod tests {
             {"address": "0x1001600", "name": "", "size": 16},
             {"address": "0x1001700", "name": "sub_1001700", "size": 16},
         ]);
-        let generic: Vec<bool> = parse_functions(rows).unwrap().iter().map(|f| f.name_is_generic).collect();
+        let generic: Vec<bool> = parse_functions(rows)
+            .unwrap()
+            .iter()
+            .map(|f| f.name_is_generic)
+            .collect();
         // A name that merely looks generated is not called generic without the engine's word.
         assert_eq!(generic, [true, false, true, false]);
     }
@@ -414,15 +456,30 @@ mod tests {
 
     #[test]
     fn a_short_read_is_unmapped() {
-        assert_eq!(parse_read(data("hex_short"), 0x10414, 1 << 20).unwrap_err().code, "unmapped");
+        assert_eq!(
+            parse_read(data("hex_short"), 0x10414, 1 << 20)
+                .unwrap_err()
+                .code,
+            "unmapped"
+        );
     }
 
     #[test]
     fn an_unmapped_address_error_maps_to_unmapped() {
-        assert_eq!(contract_data(recorded("hex_address_unmapped")).unwrap_err().code, "unmapped");
+        assert_eq!(
+            contract_data(recorded("hex_address_unmapped"))
+                .unwrap_err()
+                .code,
+            "unmapped"
+        );
         // Fission releases before the `address_unmapped` code report it as
         // `unclassified`; that stays a backend error rather than a guess.
-        assert_eq!(contract_data(recorded("hex_unmapped_unclassified")).unwrap_err().code, "backend");
+        assert_eq!(
+            contract_data(recorded("hex_unmapped_unclassified"))
+                .unwrap_err()
+                .code,
+            "backend"
+        );
     }
 
     #[test]
@@ -437,7 +494,8 @@ mod tests {
 
     #[test]
     fn the_old_object_shape_is_rejected() {
-        let old = json!({"functions": [{"addr": 4096, "name": "main", "size": 2}], "analyzing": false});
+        let old =
+            json!({"functions": [{"addr": 4096, "name": "main", "size": 2}], "analyzing": false});
         assert_eq!(parse_functions(old).unwrap_err().code, "backend");
     }
 
@@ -457,8 +515,17 @@ mod tests {
         assert_eq!(info.entry, None);
         let mut declared = recorded("info");
         declared["data"]["entry"] = json!("0x10414");
-        declared["data"].as_object_mut().unwrap().remove("entry_declared");
-        assert_eq!(parse_info(contract_data(declared).unwrap()).unwrap().entry.as_deref(), Some("0x10414"));
+        declared["data"]
+            .as_object_mut()
+            .unwrap()
+            .remove("entry_declared");
+        assert_eq!(
+            parse_info(contract_data(declared).unwrap())
+                .unwrap()
+                .entry
+                .as_deref(),
+            Some("0x10414")
+        );
     }
 
     #[test]
@@ -485,9 +552,14 @@ mod tests {
     #[test]
     fn unmapped_strings_have_no_address() {
         let strings = parse_strings(data("strings")).unwrap();
-        let mapped = strings.iter().find(|s| s.value == "count_char").expect("dynstr row");
+        let mapped = strings
+            .iter()
+            .find(|s| s.value == "count_char")
+            .expect("dynstr row");
         assert_eq!(mapped.address.as_deref(), Some("0x31a"));
-        assert!(strings.iter().any(|s| s.section.as_deref() == Some(".comment") && s.address.is_none()));
+        assert!(strings
+            .iter()
+            .any(|s| s.section.as_deref() == Some(".comment") && s.address.is_none()));
     }
 
     /// A header string has no section, and a symbol-only relocation no
@@ -503,7 +575,10 @@ mod tests {
             json!({"refs": [{"kind": "relocation", "target": target,
                 "source": {"address": 16, "category": {"data": {"section": ".got"}}}}]})
         };
-        for target in [json!({"symbol": "_init"}), json!({"address": null, "symbol": "_init"})] {
+        for target in [
+            json!({"symbol": "_init"}),
+            json!({"address": null, "symbol": "_init"}),
+        ] {
             assert_eq!(parse_xrefs(reloc(target)).unwrap()[0].to, None);
         }
     }
@@ -518,7 +593,12 @@ mod tests {
         // A function without a known extent: the size is prose, and unread.
         let mut no_extent = recorded("disasm_function");
         no_extent["data"]["function"]["size"] = json!("unknown (stopped at RET)");
-        assert_eq!(parse_disasm_function(contract_data(no_extent).unwrap()).unwrap().0, "0x103dc");
+        assert_eq!(
+            parse_disasm_function(contract_data(no_extent).unwrap())
+                .unwrap()
+                .0,
+            "0x103dc"
+        );
         let window = parse_disasm_range(data("disasm_range")).unwrap();
         assert_eq!(window[1].address, "0x103e0");
     }
@@ -532,18 +612,33 @@ mod tests {
         let failed = json!([{"address": "0x103dc", "name": "sel_zero", "size": 12, "engine_used": "rust_sleigh",
             "fell_back": false, "fallback_reason": null, "error": "lift failed"}]);
         let error = parse_decompiled(failed).unwrap_err();
-        assert_eq!((error.code.as_str(), error.message.as_str()), ("analysis_failed", "lift failed"));
+        assert_eq!(
+            (error.code.as_str(), error.message.as_str()),
+            ("analysis_failed", "lift failed")
+        );
     }
 
     #[test]
     fn xref_integer_addresses_become_canonical_hex() {
         let xrefs = parse_xrefs(data("xrefs")).unwrap();
-        let jump = xrefs.iter().find(|x| x.kind == "conditional_jump").expect("a branch");
-        assert_eq!((jump.from.as_str(), jump.to.as_deref()), ("0x10418", Some("0x10440")));
+        let jump = xrefs
+            .iter()
+            .find(|x| x.kind == "conditional_jump")
+            .expect("a branch");
+        assert_eq!(
+            (jump.from.as_str(), jump.to.as_deref()),
+            ("0x10418", Some("0x10440"))
+        );
         assert_eq!(jump.function.as_deref(), Some("0x10414"));
         assert_eq!(jump.origin, "instruction");
-        let export = xrefs.iter().find(|x| x.kind == "export_ref").expect("an export");
-        assert_eq!((export.function.as_deref(), export.origin.as_str()), (None, "loader_metadata"));
+        let export = xrefs
+            .iter()
+            .find(|x| x.kind == "export_ref")
+            .expect("an export");
+        assert_eq!(
+            (export.function.as_deref(), export.origin.as_str()),
+            (None, "loader_metadata")
+        );
         assert!(xrefs.iter().any(|x| x.origin == "data"), "a .dynsym slot");
     }
 }
