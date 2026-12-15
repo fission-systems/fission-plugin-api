@@ -59,6 +59,7 @@ These are source-level compatibility subsets; real third-party plugin compatibil
 
 ```sh
 cargo test --workspace
+cargo bench --workspace --no-run
 cargo build --workspace
 PYTHONPATH=python python3 -m unittest discover -s tests -v
 # parity with a real Fission CLI (the release in fission.pin.json):
@@ -67,6 +68,7 @@ FISSION_CLI=/path/to/fission_cli PYTHONPATH=python python3 -m unittest discover 
 
 Fission's CLI contract is the source of truth. CI downloads the pinned Fission release and checks both its published schemas (`fission_cli schema list|hex`) and the live output through the host; Fission pins the same fields from its side in `crates/fission-cli/tests/integration/plugin_api_contract_cli.rs`. To move to a newer Fission release, bump `fission.pin.json` and let CI confirm.
 
+- [Contributor and agent standard](AGENTS.md)
 - [Architecture](docs/ARCHITECTURE.md)
 - [Wire protocol](docs/PROTOCOL.md)
 - [Roadmap and conformance gates](docs/ROADMAP.md)
