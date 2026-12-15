@@ -1,4 +1,16 @@
 //! Versioned wire types. No dependency on Fission internals.
+//!
+//! # Example
+//! ```
+//! use fission_plugin_protocol::{
+//!     address, codes, negotiate_protocol, parse_address, Error, VersionRange,
+//! };
+//!
+//! assert_eq!(parse_address(&address(0x401000)).unwrap(), 0x401000);
+//! let version = negotiate_protocol(&VersionRange { min: 1, max: 1 }, 1, 1).unwrap();
+//! assert_eq!(version, 1);
+//! assert_eq!(Error::new("future_code", "newer peer").normalized().code, codes::BACKEND);
+//! ```
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;

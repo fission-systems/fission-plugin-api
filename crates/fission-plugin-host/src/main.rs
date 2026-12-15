@@ -3,9 +3,7 @@
 //! The `--binary` backend speaks Fission's published CLI contract; see
 //! `fission.rs`. The `--fixture` backend serves a JSON file for reproducible
 //! conformance tests and advertises only what the file provides.
-mod fission;
-
-use fission::{backend_error, contract_data};
+use fission_plugin_host::fission::{self, backend_error, contract_data};
 use fission_plugin_protocol::{
     address, negotiate_protocol, parse_address, BinaryInfo, Decompiled, Error, Function,
     FunctionDisassembly, HelloParams, HelloV1Result, Instruction, Limits, NamespaceInfo, Outcome,

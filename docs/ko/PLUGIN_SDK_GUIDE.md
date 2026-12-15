@@ -143,9 +143,14 @@ println!("protocol {}", negotiated.version());
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+cargo bench --workspace --no-run
 cargo build --workspace
 PYTHONPATH=python python3 -m unittest discover -s tests -v
 ```
+
+검증 방식별 배치와 마이크로·확장·할당 벤치마크 표준은
+[루트 AGENTS.md](../../AGENTS.md)와 각 크레이트의 `AGENTS.md`에 정리되어
+있습니다.
 
 와이어 수준 회귀 테스트는 `tests/transcripts/analysis/*.jsonl`과
 `tests/transcript_runner.py`에 있으며, `tests/test_protocol_v1.py`가

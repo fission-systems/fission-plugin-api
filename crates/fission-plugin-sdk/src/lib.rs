@@ -3,6 +3,16 @@
 //! v0 compatibility is the default (`Client::new`). A v1 consumer negotiates
 //! by sending `hello` with protocol 1; `negotiate` also reconnects and falls
 //! back to v0 when the peer answers `version_mismatch`.
+//!
+//! # Example
+//! ```
+//! use fission_plugin_sdk::Client;
+//! use std::io::Cursor;
+//!
+//! let response = b"{\"version\":0,\"id\":0,\"result\":[]}\n";
+//! let mut client = Client::new(Cursor::new(&response[..]), Vec::new());
+//! assert!(client.functions().unwrap().is_empty());
+//! ```
 use fission_plugin_protocol as protocol;
 use fission_plugin_protocol::{codes, Notification, Outcome, Request, Response};
 pub use fission_plugin_protocol::{
