@@ -17,8 +17,8 @@ use fission_plugin_protocol as protocol;
 use fission_plugin_protocol::{codes, Notification, Outcome, Request, Response};
 pub use fission_plugin_protocol::{
     BinaryInfo, Decompiled, Error, Function, FunctionDisassembly, Hello, HelloParams,
-    HelloV1Result, Instruction, Limits, NamespaceInfo, NamespaceRef, Peer, Section, StringItem,
-    Symbol, VersionRange, Xref,
+    HelloV1Result, Instruction, Limits, NamespaceInfo, NamespaceRef, Page, Peer, Section,
+    StringItem, Symbol, VersionRange, Xref,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
@@ -58,6 +58,8 @@ pub struct Client<R, W> {
     max_frame_bytes: usize,
     peer_max_frame_bytes: usize,
     notifications: Vec<Notification>,
+    paging: bool,
+    max_page_items: u64,
 }
 
 impl<R: BufRead, W: Write> Client<R, W> {
@@ -71,6 +73,8 @@ impl<R: BufRead, W: Write> Client<R, W> {
             max_frame_bytes: protocol::MAX_FRAME_BYTES_CEILING as usize,
             peer_max_frame_bytes: protocol::MAX_FRAME_BYTES_CEILING as usize,
             notifications: Vec::new(),
+            paging: false,
+            max_page_items: 256,
         }
     }
 
@@ -194,11 +198,65 @@ impl<R: BufRead, W: Write> Client<R, W> {
             return Err(Error::new(codes::TRANSPORT, "peer returned invalid limits"));
         }
         self.peer_max_frame_bytes = result.limits.max_frame_bytes as usize;
+        let analysis =
+            protocol::find_namespace(&result.namespaces, "analysis", protocol::VERSION_V1);
+        self.paging = analysis
+            .and_then(|namespace| namespace.features.get("paging"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        self.max_page_items = analysis
+            .and_then(|namespace| namespace.features.get("max_page_items"))
+            .and_then(Value::as_u64)
+            .filter(|limit| *limit > 0)
+            .unwrap_or(256);
         Ok(result)
     }
 
+    fn paged<T: DeserializeOwned>(
+        &mut self,
+        method: &str,
+        address: Option<u64>,
+    ) -> Result<Vec<T>, Error> {
+        if !self.paging {
+            let params = match address {
+                Some(address) => json!({"address": protocol::address(address)}),
+                None => json!({}),
+            };
+            return decode(self.call(method, params)?);
+        }
+        let mut offset = 0u64;
+        let mut limit = self.max_page_items;
+        let mut items = Vec::new();
+        loop {
+            let mut params = json!({
+                "method": method,
+                "offset": offset,
+                "limit": limit,
+            });
+            if let Some(address) = address {
+                params["address"] = json!(protocol::address(address));
+            }
+            match self.call("analysis.page", params) {
+                Ok(value) => {
+                    let page: protocol::Page<T> = decode(value)?;
+                    items.extend(page.items);
+                    match page.next_offset {
+                        Some(next) if next > offset => offset = next,
+                        Some(_) => return Err(transport("pagination did not advance")),
+                        None => break,
+                    }
+                }
+                Err(error) if error.code == codes::RESOURCE_EXHAUSTED && limit > 1 => {
+                    limit = (limit / 2).max(1);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(items)
+    }
+
     pub fn functions(&mut self) -> Result<Vec<Function>, Error> {
-        decode(self.call("functions.list", json!({}))?)
+        self.paged("functions.list", None)
     }
 
     pub fn info(&mut self) -> Result<BinaryInfo, Error> {
@@ -206,26 +264,47 @@ impl<R: BufRead, W: Write> Client<R, W> {
     }
 
     pub fn sections(&mut self) -> Result<Vec<Section>, Error> {
-        decode(self.call("sections.list", json!({}))?)
+        self.paged("sections.list", None)
     }
 
     pub fn imports(&mut self) -> Result<Vec<Symbol>, Error> {
-        decode(self.call("imports.list", json!({}))?)
+        self.paged("imports.list", None)
     }
 
     pub fn exports(&mut self) -> Result<Vec<Symbol>, Error> {
-        decode(self.call("exports.list", json!({}))?)
+        self.paged("exports.list", None)
     }
 
     pub fn strings(&mut self) -> Result<Vec<StringItem>, Error> {
-        decode(self.call("strings.list", json!({}))?)
+        self.paged("strings.list", None)
     }
 
     pub fn read(&mut self, address: u64, size: usize) -> Result<Vec<u8>, Error> {
-        decode(self.call(
-            "memory.read",
-            json!({"address": protocol::address(address), "size": size}),
-        )?)
+        const CHUNK: usize = 64 * 1024;
+        if size <= CHUNK {
+            return decode(self.call(
+                "memory.read",
+                json!({"address": protocol::address(address), "size": size}),
+            )?);
+        }
+        let mut out = Vec::with_capacity(size);
+        let mut done = 0usize;
+        while done < size {
+            let chunk = (size - done).min(CHUNK);
+            let current = address.checked_add(done as u64).ok_or_else(|| {
+                Error::new(codes::INVALID_PARAMS, "address overflows during read")
+            })?;
+            let bytes: Vec<u8> = decode(self.call(
+                "memory.read",
+                json!({"address": protocol::address(current), "size": chunk}),
+            )?)?;
+            if bytes.len() != chunk {
+                return Err(Error::new(codes::UNMAPPED, "range is not wholly mapped"));
+            }
+            out.extend(bytes);
+            done += chunk;
+        }
+        Ok(out)
     }
 
     pub fn disasm_function(&mut self, address: u64) -> Result<FunctionDisassembly, Error> {
@@ -250,11 +329,11 @@ impl<R: BufRead, W: Write> Client<R, W> {
     }
 
     pub fn xrefs_to(&mut self, address: u64) -> Result<Vec<Xref>, Error> {
-        decode(self.call("xrefs.to", json!({"address": protocol::address(address)}))?)
+        self.paged("xrefs.to", Some(address))
     }
 
     pub fn xrefs_from(&mut self, address: u64) -> Result<Vec<Xref>, Error> {
-        decode(self.call("xrefs.from", json!({"address": protocol::address(address)}))?)
+        self.paged("xrefs.from", Some(address))
     }
 }
 

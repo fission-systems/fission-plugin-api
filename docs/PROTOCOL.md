@@ -24,7 +24,7 @@ Exactly one result/error; version and ID echo the supported protocol and request
 | hello | {} | backend, capabilities |
 | functions.list | {} | array of address/name/size/name_is_generic records; `size` 0 means unknown; `name_is_generic` is true when the name was made from the address (or is blank) rather than read from a symbol |
 | memory.read | address, size (max 1 MiB) | byte array; wholly mapped range or error |
-| binary.info | {} | format, arch, bits, entry (null when the file declares none), image_base |
+| binary.info | {} | format, arch, bits, entry (null when the file declares none), image_base, endianness (optional: `little` or `big`) |
 | sections.list | {} | name, address, size (in memory), file_offset, file_size, readable, writable, executable |
 | imports.list / exports.list | {} | address, name, kind, library (null when unknown) |
 | strings.list | {} | address (null when not mapped), file_offset, section (null outside every section), value |
@@ -124,9 +124,9 @@ Response:
   "protocol":1,
   "peer":{"name":"fixture","version":"0.1.0"},
   "namespaces":[{"name":"analysis","version":1,
-    "methods":["functions.list","memory.read","..."],
-    "notifications":[],"features":{}}],
-  "capabilities":["functions.list","memory.read","..."],
+    "methods":["functions.list","memory.read","...","analysis.page"],
+    "notifications":[],"features":{"paging":true,"max_page_items":256}}],
+  "capabilities":["functions.list","memory.read","...","analysis.page"],
   "limits":{"max_frame_bytes":1048576,"max_in_flight":1}}}
 ```
 
@@ -158,6 +158,36 @@ Response:
   `disasm.range`, `decompile.function`, `xrefs.to`, `xrefs.from`.
 - `$` is reserved for protocol methods; unprefixed names belong to the
   standard namespaces; `x-<vendor>.` is for private experiments.
+
+### Paging large list results
+
+`analysis/1` advertises `features: {"paging": true, "max_page_items": 256}`
+and adds the `analysis.page` method. A result larger than the receiver's
+`max_frame_bytes` must not be sent as one frame; callers that see `paging`
+fetch these results page by page:
+
+Request parameters:
+
+| Parameter | Meaning |
+| --- | --- |
+| `method` | One of `functions.list`, `sections.list`, `imports.list`, `exports.list`, `strings.list`, `xrefs.to`, `xrefs.from` |
+| `offset` | Zero-based row offset (default 0) |
+| `limit` | Rows to return, 1 through `max_page_items` (default `max_page_items`) |
+| `address` | Required only for `xrefs.to` and `xrefs.from` |
+
+Result:
+
+```json
+{"items": [ /* rows in the shape of the named method */ ],
+ "next_offset": 256}
+```
+
+`next_offset` is `null` on the last page. Row order and row shapes are those
+of the named method. The original list methods keep their v0 result shape;
+when a direct call would exceed the receiver's frame cap the host returns
+`resource_exhausted` instead of an oversized frame. Rust and Python clients
+automatically use `analysis.page` when the feature is advertised and halve
+the page size on `resource_exhausted`.
 
 ## Protocol methods
 

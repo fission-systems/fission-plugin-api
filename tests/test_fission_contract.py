@@ -21,7 +21,8 @@ TARGET = os.environ.get("FISSION_CONTRACT_TARGET", CLI)
 PIN = json.loads((ROOT / "fission.pin.json").read_text())
 CANONICAL = re.compile(r"^0x(0|[1-9a-f][0-9a-f]*)$")
 CAPABILITIES = {"functions.list", "memory.read", "binary.info", "sections.list", "imports.list", "exports.list",
-                "strings.list", "disasm.function", "disasm.range", "decompile.function", "xrefs.to", "xrefs.from"}
+                "strings.list", "disasm.function", "disasm.range", "decompile.function", "xrefs.to", "xrefs.from",
+                "analysis.page"}
 
 
 def cli_json(*args):

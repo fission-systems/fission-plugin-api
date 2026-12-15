@@ -156,12 +156,23 @@ pub fn parse_info(data: Value) -> Result<BinaryInfo, Error> {
         #[serde(default = "declared")]
         entry_declared: bool,
         image_base: String,
+        #[serde(default)]
+        endianness: Option<String>,
     }
     fn declared() -> bool {
         true
     }
     let info: Info = payload("info", data)?;
     let entry = canonical(&info.entry)?;
+    let endianness = match info.endianness.as_deref() {
+        None => None,
+        Some(value @ ("little" | "big")) => Some(value.to_string()),
+        Some(other) => {
+            return Err(backend_error(format!(
+                "unexpected endianness {other:?}; expected little or big"
+            )));
+        }
+    };
     Ok(BinaryInfo {
         format: info.format,
         arch: info.arch,
@@ -169,6 +180,7 @@ pub fn parse_info(data: Value) -> Result<BinaryInfo, Error> {
         // `entry` is `0x0` when the file states none; that is not an address.
         entry: info.entry_declared.then_some(entry),
         image_base: canonical(&info.image_base)?,
+        endianness,
     })
 }
 
@@ -476,6 +488,27 @@ mod tests {
         // `unclassified`; that stays a backend error rather than a guess.
         assert_eq!(
             contract_data(recorded("hex_unmapped_unclassified"))
+                .unwrap_err()
+                .code,
+            "backend"
+        );
+    }
+
+    #[test]
+    fn explicit_endianness_is_read_and_validated() {
+        let mut big = recorded("info");
+        big["data"]["endianness"] = json!("big");
+        assert_eq!(
+            parse_info(contract_data(big).unwrap())
+                .unwrap()
+                .endianness
+                .as_deref(),
+            Some("big")
+        );
+        let mut invalid = recorded("info");
+        invalid["data"]["endianness"] = json!("middle");
+        assert_eq!(
+            parse_info(contract_data(invalid).unwrap())
                 .unwrap_err()
                 .code,
             "backend"

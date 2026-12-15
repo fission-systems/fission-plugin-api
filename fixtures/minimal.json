@@ -36,7 +36,8 @@
     "arch": "x86_64",
     "bits": 64,
     "entry": "0x401000",
-    "image_base": "0x400000"
+    "image_base": "0x400000",
+    "endianness": "little"
   },
   "sections": [
     {

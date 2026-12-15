@@ -35,6 +35,8 @@ class Client:
         self._limits = None
         self._max_frame_bytes = DEFAULT_MAX_FRAME_BYTES
         self._session_ready = False
+        self.paging = False
+        self.max_page_items = 256
         if protocol not in (VERSION_V0, VERSION_V1):
             raise ValueError(f"unsupported protocol version {protocol}")
         self._start(protocol)
@@ -52,6 +54,17 @@ class Client:
                     self._session_ready = True
                     self.namespaces = hello.get("namespaces", [])
                     self._limits = hello.get("limits")
+                    analysis = next(
+                        (namespace for namespace in self.namespaces
+                         if namespace.get("name") == "analysis"
+                         and namespace.get("version") == VERSION_V1),
+                        {},
+                    )
+                    features = analysis.get("features") or {}
+                    self.paging = bool(features.get("paging"))
+                    limit = features.get("max_page_items", 256)
+                    if isinstance(limit, int) and not isinstance(limit, bool) and limit > 0:
+                        self.max_page_items = limit
                     legacy = dict(hello)
                     legacy.setdefault("backend", hello.get("peer", {}).get("name"))
                     hello = legacy
@@ -79,6 +92,8 @@ class Client:
         self.next_id = 0
         self.notifications = []
         self._session_ready = False
+        self.paging = False
+        self.max_page_items = 256
         self.process = subprocess.Popen(self.command, stdin=subprocess.PIPE,
                                         stdout=subprocess.PIPE, text=True, encoding="utf-8")
 
@@ -166,26 +181,69 @@ class Client:
         self.require(capability)
         return self._request(capability, params)
 
+    def _page(self, capability, address=None):
+        self.require(capability)
+        if not self.paging:
+            params = {} if address is None else {"address": hex(address)}
+            return self._request(capability, params)
+        offset = 0
+        limit = self.max_page_items
+        items = []
+        while True:
+            params = {"method": capability, "offset": offset, "limit": limit}
+            if address is not None:
+                params["address"] = hex(address)
+            try:
+                page = self._request("analysis.page", params)
+            except ProtocolError as exc:
+                if exc.code == "resource_exhausted" and limit > 1:
+                    limit = max(1, limit // 2)
+                    continue
+                raise
+            items.extend(page["items"])
+            next_offset = page.get("next_offset")
+            if next_offset is None:
+                return items
+            if (not isinstance(next_offset, int) or isinstance(next_offset, bool)
+                    or next_offset <= offset):
+                raise ProtocolError("transport", "pagination did not advance")
+            offset = next_offset
+
     def functions(self):
-        return self._get("functions.list")
+        return self._page("functions.list")
 
     def read(self, address, size):
-        return bytes(self._get("memory.read", address=hex(address), size=size))
+        self.require("memory.read")
+        chunk_size = 64 * 1024
+        if size <= chunk_size:
+            return bytes(self._request("memory.read", {"address": hex(address), "size": size}))
+        out = bytearray()
+        done = 0
+        while done < size:
+            chunk = min(chunk_size, size - done)
+            data = bytes(self._request(
+                "memory.read", {"address": hex(address + done), "size": chunk}
+            ))
+            if len(data) != chunk:
+                raise ProtocolError("unmapped", "range is not wholly mapped")
+            out.extend(data)
+            done += chunk
+        return bytes(out)
 
     def info(self):
         return self._get("binary.info")
 
     def sections(self):
-        return self._get("sections.list")
+        return self._page("sections.list")
 
     def imports(self):
-        return self._get("imports.list")
+        return self._page("imports.list")
 
     def exports(self):
-        return self._get("exports.list")
+        return self._page("exports.list")
 
     def strings(self):
-        return self._get("strings.list")
+        return self._page("strings.list")
 
     def disasm_function(self, address):
         return self._get("disasm.function", address=hex(address))
@@ -197,10 +255,10 @@ class Client:
         return self._get("decompile.function", address=hex(address))
 
     def xrefs_to(self, address):
-        return self._get("xrefs.to", address=hex(address))
+        return self._page("xrefs.to", address)
 
     def xrefs_from(self, address):
-        return self._get("xrefs.from", address=hex(address))
+        return self._page("xrefs.from", address)
 
     def close(self):
         if self.process is None:

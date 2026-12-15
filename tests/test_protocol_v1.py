@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
 
 from fission_plugin_api import Client, ProtocolError, VERSION_V0, VERSION_V1
@@ -28,9 +29,9 @@ def hello_params(**overrides):
 
 
 class RawHost:
-    def __init__(self):
+    def __init__(self, fixture=FIXTURE):
         self.process = subprocess.Popen(
-            [HOST, "--fixture", FIXTURE],
+            [HOST, "--fixture", fixture],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             text=True,
@@ -76,6 +77,9 @@ class PythonClientV1(unittest.TestCase):
             self.assertEqual(client.hello["protocol"], 1)
             analysis = client.require_namespace("analysis", 1)
             self.assertIn("functions.list", analysis["methods"])
+            self.assertIn("analysis.page", analysis["methods"])
+            self.assertEqual(analysis["features"], {"paging": True, "max_page_items": 256})
+            self.assertTrue(client.paging)
             self.assertEqual(client._limits["max_frame_bytes"], 1 << 20)
             self.assertEqual([f["name"] for f in client.functions()],
                              ["main", "helper", "sub_401007"])
@@ -201,6 +205,58 @@ class WireV1(unittest.TestCase):
             self.assertEqual(response["id"], 1)
             self.assertEqual(response["error"]["code"], "resource_exhausted")
             self.assertIsNone(host.recv())
+
+    def test_large_analysis_list_uses_paging_within_the_frame_limit(self):
+        fixture = json.loads(Path(FIXTURE).read_text())
+        count = 5000
+        fixture["functions"] = [
+            {
+                "address": hex(0x401000 + index * 16),
+                "name": "f" * 220 + f"_{index}",
+                "size": 16,
+                "name_is_generic": False,
+            }
+            for index in range(count)
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "large.json"
+            path.write_text(json.dumps(fixture))
+            with Client([HOST, "--fixture", str(path)]) as client:
+                self.assertTrue(client.paging)
+                functions = client.functions()
+                self.assertEqual(len(functions), count)
+                self.assertEqual(functions[0]["address"], "0x401000")
+                self.assertEqual(functions[-1]["address"], hex(0x401000 + (count - 1) * 16))
+                self.assertEqual(functions[-1]["name"], "f" * 220 + f"_{count - 1}")
+
+            # The un-paged method still reports the negotiated frame limit
+            # honestly instead of sending an oversized frame.
+            with RawHost(str(path)) as host:
+                host.send({"version": 1, "id": 0, "method": "hello", "params": hello_params()})
+                host.recv()
+                host.send({"version": 1, "id": 1, "method": "functions.list", "params": {}})
+                response = host.recv()
+                self.assertEqual(response["error"]["code"], "resource_exhausted")
+
+    def test_paging_halves_page_size_when_a_page_is_still_too_large(self):
+        fixture = json.loads(Path(FIXTURE).read_text())
+        count = 20
+        fixture["functions"] = [
+            {
+                "address": hex(0x401000 + index * 16),
+                "name": "n" * 100_000 + f"_{index}",
+                "size": 16,
+                "name_is_generic": False,
+            }
+            for index in range(count)
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "wide.json"
+            path.write_text(json.dumps(fixture))
+            with Client([HOST, "--fixture", str(path)]) as client:
+                functions = client.functions()
+                self.assertEqual(len(functions), count)
+                self.assertEqual(functions[-1]["name"], "n" * 100_000 + f"_{count - 1}")
 
 
 if __name__ == "__main__":
