@@ -21,7 +21,7 @@ use std::os::raw::c_void;
 use windows::core::{Interface, PCSTR};
 use windows::Win32::System::Diagnostics::Debug::Extensions::{
     DebugCreate, IDebugBreakpoint, IDebugClient, IDebugControl, IDebugDataSpaces, IDebugRegisters,
-    IDebugSymbols, IDebugSystemObjects, DEBUG_ATTACH_DEFAULT, DEBUG_ATTACH_KERNEL_CONNECTION,
+    IDebugSymbols2, IDebugSystemObjects, DEBUG_ATTACH_DEFAULT, DEBUG_ATTACH_KERNEL_CONNECTION,
     DEBUG_BREAKPOINT_CODE, DEBUG_BREAKPOINT_DATA, DEBUG_BREAKPOINT_ENABLED, DEBUG_BREAK_EXECUTE,
     DEBUG_BREAK_READ, DEBUG_BREAK_WRITE, DEBUG_INTERRUPT_ACTIVE, DEBUG_MODNAME_MODULE,
     DEBUG_MODULE_PARAMETERS, DEBUG_STATUS_GO, DEBUG_STATUS_STEP_INTO, DEBUG_STATUS_STEP_OVER,
@@ -37,7 +37,7 @@ struct DbgEngSession {
     control: IDebugControl,
     data: IDebugDataSpaces,
     regs: IDebugRegisters,
-    symbols: IDebugSymbols,
+    symbols: IDebugSymbols2,
     sysobj: IDebugSystemObjects,
     breakpoints: BTreeMap<u64, (IDebugBreakpoint, BreakpointInfo)>,
     is_kernel: bool,
@@ -81,8 +81,8 @@ impl DbgEngBackend {
             .cast::<IDebugRegisters>()
             .map_err(|e| dbg_err("QueryInterface(IDebugRegisters)", e))?;
         let symbols = client
-            .cast::<IDebugSymbols>()
-            .map_err(|e| dbg_err("QueryInterface(IDebugSymbols)", e))?;
+            .cast::<IDebugSymbols2>()
+            .map_err(|e| dbg_err("QueryInterface(IDebugSymbols2)", e))?;
         let sysobj = client
             .cast::<IDebugSystemObjects>()
             .map_err(|e| dbg_err("QueryInterface(IDebugSystemObjects)", e))?;
@@ -138,7 +138,7 @@ impl DbgEngBackend {
 
     fn query_contexts(session: &DbgEngSession) -> Result<Vec<DebugContext>, Error> {
         // SAFETY: GetNumberThreads returns thread count (CPU count on kernel targets).
-        let (total, _largest) = unsafe { session.sysobj.GetNumberThreads() }
+        let total = unsafe { session.sysobj.GetNumberThreads() }
             .map_err(|e| dbg_err("GetNumberThreads", e))?;
         if total == 0 {
             return Ok(Vec::new());
@@ -280,8 +280,8 @@ impl DebugTargetBackend for DbgEngBackend {
                 .map_err(|e| dbg_err("GetValue", e))?;
             let (bits, raw) = match val.Type {
                 DEBUG_VALUE_INT32 => (32, u64::from(unsafe { val.Anonymous.I32 })),
-                DEBUG_VALUE_INT64 => (64, unsafe { val.Anonymous.I64 }),
-                _ => (64, unsafe { val.Anonymous.I64 }),
+                DEBUG_VALUE_INT64 => (64, unsafe { val.Anonymous.Anonymous.I64 }),
+                _ => (64, unsafe { val.Anonymous.Anonymous.I64 }),
             };
             out.push(RegisterValue {
                 name,
@@ -304,7 +304,7 @@ impl DebugTargetBackend for DbgEngBackend {
             .map_err(|e| dbg_err("GetIndexByName", e))?;
         let mut val = DEBUG_VALUE::default();
         val.Type = DEBUG_VALUE_INT64;
-        val.Anonymous.I64 = parsed;
+        val.Anonymous.Anonymous.I64 = parsed;
         // SAFETY: Writes a valid 64-bit integer register value.
         unsafe { session.regs.SetValue(index, &val) }.map_err(|e| dbg_err("SetValue", e))
     }
@@ -492,11 +492,10 @@ impl DebugTargetBackend for DbgEngBackend {
 
         let mut out = Vec::with_capacity(loaded as usize);
         for index in 0..loaded {
-            let mut base = 0u64;
             // SAFETY: Reads the image base of module `index`.
-            if unsafe { session.symbols.GetModuleByIndex(index, &mut base) }.is_err() {
+            let Ok(base) = (unsafe { session.symbols.GetModuleByIndex(index) }) else {
                 continue;
-            }
+            };
             let mut params = DEBUG_MODULE_PARAMETERS::default();
             // SAFETY: Writes parameters for module at `base`.
             if unsafe {
