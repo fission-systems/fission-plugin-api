@@ -1,6 +1,11 @@
 [workspace]
 resolver = "2"
-members = ["crates/fission-plugin-protocol", "crates/fission-plugin-sdk", "crates/fission-plugin-host"]
+members = [
+    "crates/fission-plugin-protocol",
+    "crates/fission-plugin-sdk",
+    "crates/fission-plugin-host",
+    "crates/fission-provider-windbg",
+]
 
 [workspace.package]
 version = "0.1.0"
