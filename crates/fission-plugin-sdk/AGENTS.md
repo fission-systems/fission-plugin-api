@@ -25,7 +25,7 @@
 | Microbenchmark | `benches/micro.rs` | 인메모리 트랜스포트에서 `functions.list`/`memory.read` 호출, `Client::new` |
 | Scaling benchmark | `benches/scaling.rs` | `functions.list` 응답 크기별 클라이언트 디코딩 비용 |
 | Allocation benchmark | `benches/allocation.rs` | 빈 응답과 100개 함수 응답 호출의 할당량 |
-| Fuzz test | `fuzz/` (예약) | `cargo-fuzz` 도입 시 응답/알림 파서 대상 추가 |
+| Fuzz test | 루트 `fuzz/` | `cargo-fuzz` 타깃으로 비정상 JSON/프레임 파싱 견고성 검증 |
 | Doc test | `src/lib.rs` 크레이트 문서 예제 | 인메모리 v0 클라이언트 호출 예제 |
 | Example | `examples/` (필요 시) | 실제 호스트 대신 인메모리 트랜스포트 예제 권장 |
 

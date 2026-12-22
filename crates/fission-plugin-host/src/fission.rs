@@ -12,7 +12,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 /// The Fission release and CLI contract this host is written against.
-const PIN: &str = include_str!("../../../fission.pin.json");
+const PIN: &str = include_str!("../fission.pin.json");
 
 #[derive(Deserialize)]
 struct Pin {

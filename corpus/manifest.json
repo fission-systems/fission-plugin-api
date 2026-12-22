@@ -1,0 +1,53 @@
+{
+  "schema": 1,
+  "entries": [
+    {
+      "id": "first-party-ida-functions",
+      "origin": "first-party",
+      "source": "https://github.com/fission-systems/fission-plugin-api/blob/main/examples/ida_functions.py",
+      "license": "Apache-2.0",
+      "revision": "caa2b38",
+      "profile": "ida",
+      "script": "examples/ida_functions.py",
+      "fixture": "fixtures/minimal.json",
+      "capabilities": ["functions.list"],
+      "expected": {"outcome": "pass", "stdout_contains": "0x401000 main"}
+    },
+    {
+      "id": "first-party-binaryninja-functions",
+      "origin": "first-party",
+      "source": "https://github.com/fission-systems/fission-plugin-api/blob/main/examples/bn_functions.py",
+      "license": "Apache-2.0",
+      "revision": "caa2b38",
+      "profile": "binaryninja",
+      "script": "examples/bn_functions.py",
+      "fixture": "fixtures/minimal.json",
+      "capabilities": ["functions.list"],
+      "expected": {"outcome": "pass", "stdout_contains": "0x401000 main"}
+    },
+    {
+      "id": "first-party-ghidra-functions",
+      "origin": "first-party",
+      "source": "https://github.com/fission-systems/fission-plugin-api/blob/main/examples/ghidra_functions.py",
+      "license": "Apache-2.0",
+      "revision": "caa2b38",
+      "profile": "ghidra",
+      "script": "examples/ghidra_functions.py",
+      "fixture": "fixtures/minimal.json",
+      "capabilities": ["functions.list"],
+      "expected": {"outcome": "pass", "stdout_contains": "401000 main"}
+    },
+    {
+      "id": "first-party-ida-decompile",
+      "origin": "first-party",
+      "source": "https://github.com/fission-systems/fission-plugin-api/blob/main/examples/ida_decompile.py",
+      "license": "Apache-2.0",
+      "revision": "caa2b38",
+      "profile": "ida",
+      "script": "examples/ida_decompile.py",
+      "fixture": "fixtures/minimal.json",
+      "capabilities": ["functions.list", "disasm.function", "decompile.function"],
+      "expected": {"outcome": "pass", "stdout_contains": "void main(void)"}
+    }
+  ]
+}

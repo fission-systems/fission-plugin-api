@@ -189,6 +189,37 @@ when a direct call would exceed the receiver's frame cap the host returns
 automatically use `analysis.page` when the feature is advertised and halve
 the page size on `resource_exhausted`.
 
+### Transactional edits (`edit/1`, experimental)
+
+The fixture reference host advertises an `edit/1` namespace for transactional
+in-memory analysis overlays. The Fission CLI backend does not advertise it
+because the published CLI contract is read-only; calling an `edit.*` method
+there returns `unsupported`.
+
+| Method | Parameters | Result |
+| --- | --- | --- |
+| `edit.begin` | `base_revision?` | `transaction`, `base_revision` |
+| `edit.set_name` | `transaction`, `address`, `name` | `{}` |
+| `edit.set_annotation` | `transaction`, `address`, `text` | `{}` |
+| `edit.set_type` | `transaction`, `address`, `type_name` | `{}` |
+| `edit.commit` | `transaction` | `revision`, `changes` |
+| `edit.rollback` | `transaction` | `{}` |
+| `edit.snapshot` | `{}` | committed `revision`, `names`, `annotations`, `types` |
+
+- A revision starts at 0 and increases only on commit. `edit.begin` with a
+  `base_revision` that differs from the current revision fails with
+  `bad_state` (optimistic concurrency).
+- Writes are staged per transaction and are invisible to analysis calls until
+  `edit.commit` succeeds atomically. `edit.rollback` discards staged writes.
+- `edit.set_name` targets a function by an address inside its extent and
+  requires a non-blank name; committed names appear in `functions.list` and
+  `analysis.page`.
+- A transaction based on an older revision cannot stage or commit after
+  another commit and remains eligible for rollback.
+- Permissions and durability are not yet enforced by the fixture host; this is
+  the experimental protocol surface for roadmap M4 and the future Fission
+  analysis-db adapter.
+
 ## Protocol methods
 
 | Method | Kind | Meaning |

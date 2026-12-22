@@ -17,7 +17,7 @@ Public API references:
 - https://docs.angr.io/
 - https://book.rada.re/ and https://github.com/radareorg/radare2-r2pipe
 
-Report each plugin with source URL, license, upstream revision, profile version, required capabilities, run command, and outcome. Outcomes: pass, mismatch, unsupported, crash, timeout, infrastructure failure. A script importing successfully does not count as a pass.
+Report each plugin with source URL, license, upstream revision, profile version, required capabilities, run command, and outcome. Outcomes: pass, mismatch, unsupported, crash, timeout, infrastructure failure. A script importing successfully does not count as a pass. The measurement corpus and runner live in [`corpus/`](../corpus/README.md); the initial manifest contains the first-party example baseline, and external entries are added with source, license and revision recorded.
 
 ## Engine output is Fission's
 

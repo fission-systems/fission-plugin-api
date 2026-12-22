@@ -1,0 +1,30 @@
+[package]
+name = "fission-plugin-api-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+fission-plugin-protocol = { path = "../crates/fission-plugin-protocol" }
+fission-plugin-host = { path = "../crates/fission-plugin-host" }
+serde_json = "1"
+
+[[bin]]
+name = "protocol_frames"
+path = "fuzz_targets/protocol_frames.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "host_parsers"
+path = "fuzz_targets/host_parsers.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]

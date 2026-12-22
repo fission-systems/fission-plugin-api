@@ -18,7 +18,17 @@
   `exports`, `strings`, `read`, `disasm_*`, `decompile`, `xrefs_*`)를
   제공합니다.
 - **참조 호스트**: `fission-plugin-host`가 fixture 또는 Fission CLI 백엔드로
-  v0/v1 세션을 처리합니다.
+  v0/v1 세션을 처리합니다. 세션 동안 분석 목록·함수/Xref 인덱스·반복
+  디스어셈블/디컴파일 결과를 캐시합니다. Fission CLI가 영속 실행기를 제공하기
+  전까지 캐시되지 않은 함수별 호출은 CLI 프로세스를 새로 실행합니다.
+- **실험적 트랜잭션 편집 (`edit/1`)**: fixture 호스트에서 revision 기반
+  optimistic concurrency, 함수 이름/주석/타입 스테이징, 원자적 commit과
+  rollback을 제공합니다. Fission CLI 백엔드는 읽기 전용이므로 `edit.*`를
+  `unsupported`로 거부합니다.
+- **호환성 코퍼스와 퍼즈**: `corpus/`에 플러그인 호환성 manifest/runner가
+  있으며 `fuzz/`에 프로토콜/호스트 파서용 `cargo-fuzz` 타깃이 있습니다.
+  크레이트 메타데이터, MSRV 1.88, `CHANGELOG.md`, 릴리스 워크플로가 준비되어
+  있습니다.
 - **Python 클라이언트**: [`python/fission_plugin_api`](../../python/fission_plugin_api/__init__.py)는
   호환 프로필을 실행하는 얇은 클라이언트입니다. 향후 독립 Python SDK는
   `fission-python` 저장소로 분리하고, 이 저장소의 언어 독립적 프로토콜만
@@ -153,7 +163,11 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo bench --workspace --no-run
 cargo build --workspace
+cargo +1.88.0 check --workspace --all-targets --locked
 PYTHONPATH=python python3 -m unittest discover -s tests -v
+python3 corpus/run_corpus.py
+cargo +nightly fuzz build
+cargo bench -p fission-plugin-host --bench api
 ```
 
 검증 방식별 배치와 마이크로·확장·할당 벤치마크 표준은

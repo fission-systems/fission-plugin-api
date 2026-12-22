@@ -366,6 +366,65 @@ pub struct Page<T> {
     pub next_offset: Option<u64>,
 }
 
+pub const EDIT_NAMESPACE: &str = "edit";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct EditBeginParams {
+    #[serde(default)]
+    pub base_revision: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EditBeginResult {
+    pub transaction: u64,
+    pub base_revision: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct EditSetNameParams {
+    pub transaction: u64,
+    pub address: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct EditSetAnnotationParams {
+    pub transaction: u64,
+    pub address: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct EditSetTypeParams {
+    pub transaction: u64,
+    pub address: String,
+    pub type_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct EditTransactionParams {
+    pub transaction: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EditCommitResult {
+    pub revision: u64,
+    pub changes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EditSnapshot {
+    pub revision: u64,
+    pub names: BTreeMap<String, String>,
+    pub annotations: BTreeMap<String, String>,
+    pub types: BTreeMap<String, String>,
+}
+
 /// Pick the highest protocol version both sides support.
 pub fn negotiate_protocol(
     range: &VersionRange,

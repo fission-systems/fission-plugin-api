@@ -16,9 +16,9 @@
 use fission_plugin_protocol as protocol;
 use fission_plugin_protocol::{codes, Notification, Outcome, Request, Response};
 pub use fission_plugin_protocol::{
-    BinaryInfo, Decompiled, Error, Function, FunctionDisassembly, Hello, HelloParams,
-    HelloV1Result, Instruction, Limits, NamespaceInfo, NamespaceRef, Page, Peer, Section,
-    StringItem, Symbol, VersionRange, Xref,
+    BinaryInfo, Decompiled, EditBeginResult, EditCommitResult, EditSnapshot, Error, Function,
+    FunctionDisassembly, Hello, HelloParams, HelloV1Result, Instruction, Limits, NamespaceInfo,
+    NamespaceRef, Page, Peer, Section, StringItem, Symbol, VersionRange, Xref,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
@@ -334,6 +334,78 @@ impl<R: BufRead, W: Write> Client<R, W> {
 
     pub fn xrefs_from(&mut self, address: u64) -> Result<Vec<Xref>, Error> {
         self.paged("xrefs.from", Some(address))
+    }
+
+    pub fn edit_begin(&mut self, base_revision: Option<u64>) -> Result<EditBeginResult, Error> {
+        let params = match base_revision {
+            Some(revision) => json!({"base_revision": revision}),
+            None => json!({}),
+        };
+        decode(self.call("edit.begin", params)?)
+    }
+
+    pub fn edit_set_name(
+        &mut self,
+        transaction: u64,
+        address: u64,
+        name: &str,
+    ) -> Result<(), Error> {
+        self.call(
+            "edit.set_name",
+            json!({
+                "transaction": transaction,
+                "address": protocol::address(address),
+                "name": name,
+            }),
+        )?;
+        Ok(())
+    }
+
+    pub fn edit_set_annotation(
+        &mut self,
+        transaction: u64,
+        address: u64,
+        text: &str,
+    ) -> Result<(), Error> {
+        self.call(
+            "edit.set_annotation",
+            json!({
+                "transaction": transaction,
+                "address": protocol::address(address),
+                "text": text,
+            }),
+        )?;
+        Ok(())
+    }
+
+    pub fn edit_set_type(
+        &mut self,
+        transaction: u64,
+        address: u64,
+        type_name: &str,
+    ) -> Result<(), Error> {
+        self.call(
+            "edit.set_type",
+            json!({
+                "transaction": transaction,
+                "address": protocol::address(address),
+                "type_name": type_name,
+            }),
+        )?;
+        Ok(())
+    }
+
+    pub fn edit_commit(&mut self, transaction: u64) -> Result<EditCommitResult, Error> {
+        decode(self.call("edit.commit", json!({"transaction": transaction}))?)
+    }
+
+    pub fn edit_rollback(&mut self, transaction: u64) -> Result<(), Error> {
+        self.call("edit.rollback", json!({"transaction": transaction}))?;
+        Ok(())
+    }
+
+    pub fn edit_snapshot(&mut self) -> Result<EditSnapshot, Error> {
+        decode(self.call("edit.snapshot", json!({}))?)
     }
 }
 
