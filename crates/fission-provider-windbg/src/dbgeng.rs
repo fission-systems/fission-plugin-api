@@ -11,23 +11,27 @@
 
 use crate::{
     AttachInfo, BreakpointInfo, BreakpointRequest, DebugContext, DebugTargetBackend, MemorySpace,
-    ModuleEntry, RegisterValue, StopInfo,
+    ModuleEntry, RegisterValue, StopInfo, PROVIDER_NAME,
 };
 use fission_plugin_protocol::{address, codes, parse_address, Error};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::ffi::CString;
+use std::mem::ManuallyDrop;
 use std::os::raw::c_void;
 use windows::core::{Interface, PCSTR};
+use windows::Win32::Foundation::S_FALSE;
 use windows::Win32::System::Diagnostics::Debug::Extensions::{
     DebugCreate, IDebugBreakpoint, IDebugClient, IDebugControl, IDebugDataSpaces, IDebugRegisters,
     IDebugSymbols2, IDebugSystemObjects, DEBUG_ATTACH_DEFAULT, DEBUG_ATTACH_KERNEL_CONNECTION,
     DEBUG_BREAKPOINT_CODE, DEBUG_BREAKPOINT_DATA, DEBUG_BREAKPOINT_ENABLED, DEBUG_BREAK_EXECUTE,
-    DEBUG_BREAK_READ, DEBUG_BREAK_WRITE, DEBUG_INTERRUPT_ACTIVE, DEBUG_MODNAME_MODULE,
-    DEBUG_MODULE_PARAMETERS, DEBUG_STATUS_GO, DEBUG_STATUS_STEP_INTO, DEBUG_STATUS_STEP_OVER,
-    DEBUG_VALUE, DEBUG_VALUE_INT32, DEBUG_VALUE_INT64,
+    DEBUG_BREAK_READ, DEBUG_BREAK_WRITE, DEBUG_END_ACTIVE_DETACH, DEBUG_ENGOPT_INITIAL_BREAK,
+    DEBUG_INTERRUPT_ACTIVE, DEBUG_MODNAME_MODULE, DEBUG_MODULE_PARAMETERS, DEBUG_STATUS_GO,
+    DEBUG_STATUS_STEP_INTO, DEBUG_STATUS_STEP_OVER, DEBUG_VALUE, DEBUG_VALUE_INT32,
+    DEBUG_VALUE_INT64,
 };
 
+const WAIT_TIMEOUT_MS: u32 = 30_000;
 const IMAGE_FILE_MACHINE_I386: u32 = 0x014c;
 const IMAGE_FILE_MACHINE_AMD64: u32 = 0x8664;
 const IMAGE_FILE_MACHINE_ARM64: u32 = 0xaa64;
@@ -39,8 +43,36 @@ struct DbgEngSession {
     regs: IDebugRegisters,
     symbols: IDebugSymbols2,
     sysobj: IDebugSystemObjects,
-    breakpoints: BTreeMap<u64, (IDebugBreakpoint, BreakpointInfo)>,
+    /// The engine owns breakpoint objects: they ignore reference counts and
+    /// are deleted by `RemoveBreakpoint` or the end of the session. Dropping
+    /// the wrapper after that would call `Release` on freed memory.
+    breakpoints: BTreeMap<u64, (ManuallyDrop<IDebugBreakpoint>, BreakpointInfo)>,
     is_kernel: bool,
+    ended: bool,
+}
+
+impl DbgEngSession {
+    /// Let the target go, running and without a debugger, and end the session.
+    fn end(&mut self) -> Result<(), Error> {
+        if !self.ended {
+            // DEBUG_END_PASSIVE also succeeds, but it kills a live process.
+            // SAFETY: Takes a plain flag; the client interface is still held.
+            unsafe { self.client.EndSession(DEBUG_END_ACTIVE_DETACH) }
+                .map_err(|e| dbg_err("EndSession", e))?;
+            self.ended = true;
+        }
+        Ok(())
+    }
+}
+
+/// Covers every other way out: an attach that fails halfway, and a peer that
+/// closes stdin while attached. Windows kills a process whose debugger exits.
+impl Drop for DbgEngSession {
+    fn drop(&mut self) {
+        if let Err(error) = self.end() {
+            eprintln!("{PROVIDER_NAME}: {}", error.message);
+        }
+    }
 }
 
 /// Live `DbgEng.dll` session backend (Windows only).
@@ -96,6 +128,7 @@ impl DbgEngBackend {
             sysobj,
             breakpoints: BTreeMap::new(),
             is_kernel,
+            ended: false,
         })
     }
 
@@ -122,9 +155,25 @@ impl DbgEngBackend {
     }
 
     fn wait_stop(session: &DbgEngSession, reason: &str) -> Result<StopInfo, Error> {
-        // SAFETY: WaitForEvent blocks until DbgEng reaches the next stop or timeout.
-        unsafe { session.control.WaitForEvent(0, 30_000) }
-            .map_err(|e| dbg_err("WaitForEvent", e))?;
+        // A timeout is the success code S_FALSE, which the generated wrapper
+        // turns into `Ok`, so read the HRESULT itself. GetExecutionStatus does
+        // not help: it says BREAK after a timeout too.
+        // SAFETY: Calls the method through the vtable of a live interface, with
+        // the arguments the wrapper would pass.
+        let result = unsafe {
+            (Interface::vtable(&session.control).WaitForEvent)(
+                Interface::as_raw(&session.control),
+                0,
+                WAIT_TIMEOUT_MS,
+            )
+        };
+        if result == S_FALSE {
+            return Err(Error::new(
+                codes::TIMEOUT,
+                format!("the target did not stop within {WAIT_TIMEOUT_MS} ms and is still running"),
+            ));
+        }
+        result.ok().map_err(|e| dbg_err("WaitForEvent", e))?;
         Ok(StopInfo {
             reason: reason.into(),
             context: Self::current_context(session),
@@ -198,6 +247,11 @@ impl DebugTargetBackend for DbgEngBackend {
                     Error::new(codes::INVALID_PARAMS, "pid target requires `target.pid`")
                 })?;
                 let session = Self::create_session(false)?;
+                // Without this option the engine attaches but never stops the
+                // process, so there is no stop to report.
+                // SAFETY: Sets a session flag; no pointers are involved.
+                unsafe { session.control.AddEngineOptions(DEBUG_ENGOPT_INITIAL_BREAK) }
+                    .map_err(|e| dbg_err("AddEngineOptions", e))?;
                 // SAFETY: Attaches to the requested live Windows process ID.
                 unsafe {
                     session
@@ -242,10 +296,10 @@ impl DebugTargetBackend for DbgEngBackend {
     }
 
     fn detach(&mut self) -> Result<(), Error> {
-        if let Some(session) = self.session.take() {
-            // SAFETY: Ends the active DbgEng debugging session cleanly.
-            let _ = unsafe { session.client.EndSession(0) };
+        if let Some(session) = &mut self.session {
+            session.end()?;
         }
+        self.session = None;
         Ok(())
     }
 
@@ -302,8 +356,10 @@ impl DebugTargetBackend for DbgEngBackend {
         // SAFETY: Resolves a register name to its DbgEng register index.
         let index = unsafe { session.regs.GetIndexByName(PCSTR(c_name.as_ptr().cast())) }
             .map_err(|e| dbg_err("GetIndexByName", e))?;
-        let mut val = DEBUG_VALUE::default();
-        val.Type = DEBUG_VALUE_INT64;
+        let mut val = DEBUG_VALUE {
+            Type: DEBUG_VALUE_INT64,
+            ..Default::default()
+        };
         val.Anonymous.Anonymous.I64 = parsed;
         // SAFETY: Writes a valid 64-bit integer register value.
         unsafe { session.regs.SetValue(index, &val) }.map_err(|e| dbg_err("SetValue", e))
@@ -389,6 +445,7 @@ impl DebugTargetBackend for DbgEngBackend {
         };
         // SAFETY: Creates a breakpoint object owned by `session.control`.
         let bp = unsafe { session.control.AddBreakpoint(bp_type, u32::MAX) }
+            .map(ManuallyDrop::new)
             .map_err(|e| dbg_err("AddBreakpoint", e))?;
         // SAFETY: Configures the newly created breakpoint address and flags.
         unsafe {
@@ -433,7 +490,8 @@ impl DebugTargetBackend for DbgEngBackend {
             .remove(&id)
             .ok_or_else(|| Error::new(codes::NOT_FOUND, format!("unknown breakpoint id {id}")))?;
         // SAFETY: Removes a breakpoint previously created via AddBreakpoint.
-        unsafe { session.control.RemoveBreakpoint(&bp) }.map_err(|e| dbg_err("RemoveBreakpoint", e))
+        unsafe { session.control.RemoveBreakpoint(&*bp) }
+            .map_err(|e| dbg_err("RemoveBreakpoint", e))
     }
 
     fn list_breakpoints(&mut self) -> Result<Vec<BreakpointInfo>, Error> {

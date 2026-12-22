@@ -40,6 +40,11 @@ jobs:
         with:
           python-version: '3.12'
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      # The quality job lints on Linux, which skips the DbgEng backend.
+      - if: runner.os == 'Windows'
+        run: cargo clippy -p fission-provider-windbg --all-targets -- -D warnings
       - run: cargo test --workspace
       - run: cargo build --workspace
       - run: python -m unittest discover -s tests -v
