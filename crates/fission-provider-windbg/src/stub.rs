@@ -6,6 +6,7 @@ use crate::{
 };
 use fission_plugin_protocol::{codes, Error};
 use serde_json::Value;
+use std::time::Duration;
 
 /// Placeholder backend used on non-Windows hosts where `DbgEng.dll` does not exist.
 #[derive(Default)]
@@ -86,11 +87,15 @@ impl DebugTargetBackend for UnsupportedBackend {
         Self::unsupported()
     }
 
-    fn continue_exec(&mut self, _context: Option<u64>) -> Result<Option<StopInfo>, Error> {
+    fn continue_exec(&mut self, _context: Option<u64>) -> Result<(), Error> {
         Self::unsupported()
     }
 
-    fn interrupt(&mut self) -> Result<Option<StopInfo>, Error> {
+    fn poll_stop(&mut self, _timeout: Duration) -> Result<Option<StopInfo>, Error> {
+        Self::unsupported()
+    }
+
+    fn interrupt(&mut self) -> Result<(), Error> {
         Self::unsupported()
     }
 

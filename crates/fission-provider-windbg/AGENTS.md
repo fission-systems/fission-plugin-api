@@ -9,15 +9,31 @@ Windows에서는 `DbgEng` COM 인터페이스(`IDebugClient`, `IDebugControl`,
 
 - `src/lib.rs` — 프레임 처리(`handle_frame`), `debug/1` 디스패처, 메서드별 허용
   파라미터(`allowed_params`), 상태 머신(`bad_state`), 16진수 코덱 및 단위 테스트
-- `src/dbgeng.rs` — Windows 전용 `DbgEng` 래퍼 (`// SAFETY:` 필수)
+- `src/dbgeng.rs` — Windows 전용 `DbgEng` 래퍼 (`// SAFETY:` 필수). 엔진은 전용
+  스레드(`Engine`)에서만 쓰고, `DbgEngBackend`는 그 스레드에 요청을 보냅니다.
 - `src/stub.rs` — 비-Windows fail-closed 스텁
-- `src/main.rs` — stdio 입출력만 담당하는 진입점 (세션 규칙은 `src/lib.rs`)
+- `src/main.rs` — stdin을 읽는 스레드와 `serve`를 연결하는 진입점 (세션 규칙은
+  `src/lib.rs`)
 - `tests/integration.rs` — 모의 백엔드 기반 `debug/1` 프로토콜 적합성·음성 대조 테스트
 - `tests/stdio.rs` — 실제 바이너리로 알림, `$/shutdown`, 피어 프레임 상한 검증
 - `tests/live_target.rs` — Windows 전용. 실제 바이너리와 DbgEng로 살아 있는
-  프로세스에 붙어 `debug.detach`, `$/shutdown`, stdin 종료가 대상을 디버거 없이
-  계속 실행되게 풀어 주는지 검증. 비-Windows에서는 빈 테스트이므로, `src/dbgeng.rs`를
-  바꾸면 Windows에서 실행하거나 CI의 `conformance (windows-latest)` 결과를 확인합니다.
+  프로세스에 붙어 `debug.continue`가 바로 응답하는지, `debug.interrupt`·중단점·
+  감시점·예외·종료가 맞는 사유의 `debug.stopped` 하나로 오는지, `debug.detach`·
+  `$/shutdown`·stdin 종료가 대상을 디버거 없이 계속 실행되게 풀어 주는지 검증.
+  비-Windows에서는 빈 테스트이므로, `src/dbgeng.rs`를 바꾸면 Windows에서 실행하거나
+  CI의 `conformance (windows-latest)` 결과를 확인합니다.
+
+## 실행 중인 대상
+
+- `debug.continue`는 바로 응답하고, `serve`가 `DebugProvider::poll`로 정지를 기다려
+  `debug.stopped`를 보냅니다. 실행 중에는 `debug.interrupt`, `debug.detach`,
+  `$/shutdown`만 허용하고 나머지는 `bad_state`입니다.
+- `WaitForEvent`를 짧은 시간 제한으로 반복하지 않습니다. 시간 초과 뒤에는
+  `SetInterrupt`가 대상을 멈추지 못하고, 중단점이 있으면 다음 대기에서 엔진이
+  비정상 종료합니다. 대상이 멈출 때까지 한 번만 기다리고, 그동안 다른 스레드에서는
+  `SetInterrupt`만 호출합니다.
+- 정지 사유와 PC, 스레드는 엔진에서 읽은 값만 보고합니다. 정지를 알 수 없게 되면
+  사유를 지어내지 않고 세션을 끝냅니다.
 
 메서드나 선택적 파라미터를 추가하면 `DEBUG_METHODS`와 `allowed_params`를 함께
 갱신합니다. 모르는 파라미터는 무시하지 않고 `invalid_params`로 거부합니다.

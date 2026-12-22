@@ -1,14 +1,21 @@
 //! RFC 0001 v1 `debug/1` conformance tests over a deterministic fake target.
 
 use fission_plugin_protocol::{
-    codes, Outcome, Request, DEFAULT_MAX_FRAME_BYTES, VERSION_V0, VERSION_V1,
+    codes, Error, Outcome, Request, DEFAULT_MAX_FRAME_BYTES, VERSION_V0, VERSION_V1,
 };
 use fission_provider_windbg::{
-    AttachInfo, BreakpointInfo, BreakpointRequest, DebugContext, DebugProvider, DebugTargetBackend,
-    MemorySpace, ModuleEntry, RegisterValue, StopInfo, DEBUG_METHODS,
+    serve, AttachInfo, BreakpointInfo, BreakpointRequest, DebugContext, DebugProvider,
+    DebugTargetBackend, FrameResult, MemorySpace, ModuleEntry, RegisterValue, StopInfo,
+    DEBUG_METHODS,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+use std::io::Write;
+use std::sync::mpsc::{channel, sync_channel, Sender};
+use std::time::Duration;
+
+/// How long a test lets the backend wait for a stop. The fake never waits.
+const NO_WAIT: Duration = Duration::ZERO;
 
 #[derive(Default)]
 struct FakeTarget {
@@ -18,6 +25,24 @@ struct FakeTarget {
     next_bp: u64,
     detach_calls: u32,
     detach_fails: bool,
+    resume_fails: bool,
+    /// What `step` answers instead of a completed step.
+    step_error: Option<Error>,
+    /// What the running target does next. Empty: it keeps running.
+    next_stop: Option<Result<StopInfo, Error>>,
+    interrupts: u32,
+}
+
+fn stop(reason: &str) -> StopInfo {
+    StopInfo {
+        reason: reason.into(),
+        context: 0,
+        pc: "0xfffff80010001000".into(),
+        breakpoint: None,
+        signal: None,
+        exception: None,
+        exit_code: None,
+    }
 }
 
 impl FakeTarget {
@@ -37,7 +62,7 @@ impl FakeTarget {
 }
 
 impl DebugTargetBackend for FakeTarget {
-    fn attach(&mut self, _target: &Value) -> Result<AttachInfo, fission_plugin_protocol::Error> {
+    fn attach(&mut self, _target: &Value) -> Result<AttachInfo, Error> {
         Ok(AttachInfo {
             arch: "x86_64".into(),
             language_id: "x86:LE:64:default".into(),
@@ -46,30 +71,19 @@ impl DebugTargetBackend for FakeTarget {
                 kind: "cpu".into(),
                 name: Some("cpu0".into()),
             }],
-            stop: StopInfo {
-                reason: "interrupt".into(),
-                context: 0,
-                pc: "0xfffff80010001000".into(),
-                breakpoint: None,
-                signal: None,
-                exception: None,
-                exit_code: None,
-            },
+            stop: stop("interrupt"),
         })
     }
 
-    fn detach(&mut self) -> Result<(), fission_plugin_protocol::Error> {
+    fn detach(&mut self) -> Result<(), Error> {
         self.detach_calls += 1;
         if self.detach_fails {
-            return Err(fission_plugin_protocol::Error::new(
-                codes::TARGET,
-                "link lost",
-            ));
+            return Err(Error::new(codes::TARGET, "link lost"));
         }
         Ok(())
     }
 
-    fn list_contexts(&mut self) -> Result<Vec<DebugContext>, fission_plugin_protocol::Error> {
+    fn list_contexts(&mut self) -> Result<Vec<DebugContext>, Error> {
         Ok(vec![DebugContext {
             id: 0,
             kind: "cpu".into(),
@@ -81,7 +95,7 @@ impl DebugTargetBackend for FakeTarget {
         &mut self,
         _context: u64,
         names: Option<&[String]>,
-    ) -> Result<Vec<RegisterValue>, fission_plugin_protocol::Error> {
+    ) -> Result<Vec<RegisterValue>, Error> {
         let mut out = Vec::new();
         for (k, v) in &self.regs {
             if names.is_none_or(|n| n.iter().any(|x| x == k)) {
@@ -95,12 +109,7 @@ impl DebugTargetBackend for FakeTarget {
         Ok(out)
     }
 
-    fn write_register(
-        &mut self,
-        _context: u64,
-        name: &str,
-        value_hex: &str,
-    ) -> Result<(), fission_plugin_protocol::Error> {
+    fn write_register(&mut self, _context: u64, name: &str, value_hex: &str) -> Result<(), Error> {
         self.regs.insert(name.into(), value_hex.into());
         Ok(())
     }
@@ -111,7 +120,7 @@ impl DebugTargetBackend for FakeTarget {
         size: usize,
         space: MemorySpace,
         _context: Option<u64>,
-    ) -> Result<Vec<u8>, fission_plugin_protocol::Error> {
+    ) -> Result<Vec<u8>, Error> {
         let key = if space == MemorySpace::Physical { 1 } else { 0 };
         let mut out = Vec::with_capacity(size);
         for i in 0..size {
@@ -119,7 +128,7 @@ impl DebugTargetBackend for FakeTarget {
                 .memory
                 .get(&(key, address + i as u64))
                 .copied()
-                .ok_or_else(|| fission_plugin_protocol::Error::new(codes::UNMAPPED, "unmapped"))?;
+                .ok_or_else(|| Error::new(codes::UNMAPPED, "unmapped"))?;
             out.push(b);
         }
         Ok(out)
@@ -131,7 +140,7 @@ impl DebugTargetBackend for FakeTarget {
         bytes: &[u8],
         space: MemorySpace,
         _context: Option<u64>,
-    ) -> Result<(), fission_plugin_protocol::Error> {
+    ) -> Result<(), Error> {
         let key = if space == MemorySpace::Physical { 1 } else { 0 };
         for (i, &b) in bytes.iter().enumerate() {
             self.memory.insert((key, address + i as u64), b);
@@ -139,10 +148,7 @@ impl DebugTargetBackend for FakeTarget {
         Ok(())
     }
 
-    fn set_breakpoint(
-        &mut self,
-        req: BreakpointRequest,
-    ) -> Result<u64, fission_plugin_protocol::Error> {
+    fn set_breakpoint(&mut self, req: BreakpointRequest) -> Result<u64, Error> {
         let id = self.next_bp;
         self.next_bp += 1;
         self.bps.insert(
@@ -157,59 +163,44 @@ impl DebugTargetBackend for FakeTarget {
         Ok(id)
     }
 
-    fn remove_breakpoint(&mut self, id: u64) -> Result<(), fission_plugin_protocol::Error> {
+    fn remove_breakpoint(&mut self, id: u64) -> Result<(), Error> {
         self.bps.remove(&id);
         Ok(())
     }
 
-    fn list_breakpoints(&mut self) -> Result<Vec<BreakpointInfo>, fission_plugin_protocol::Error> {
+    fn list_breakpoints(&mut self) -> Result<Vec<BreakpointInfo>, Error> {
         Ok(self.bps.values().cloned().collect())
     }
 
-    fn step(
-        &mut self,
-        context: u64,
-        _over: bool,
-    ) -> Result<StopInfo, fission_plugin_protocol::Error> {
-        Ok(StopInfo {
-            reason: "step".into(),
-            context,
-            pc: "0xfffff80010001001".into(),
-            breakpoint: None,
-            signal: None,
-            exception: None,
-            exit_code: None,
-        })
+    fn step(&mut self, context: u64, _over: bool) -> Result<StopInfo, Error> {
+        match self.step_error.take() {
+            Some(error) => Err(error),
+            None => Ok(StopInfo {
+                context,
+                pc: "0xfffff80010001001".into(),
+                ..stop("step")
+            }),
+        }
     }
 
-    fn continue_exec(
-        &mut self,
-        context: Option<u64>,
-    ) -> Result<Option<StopInfo>, fission_plugin_protocol::Error> {
-        Ok(Some(StopInfo {
-            reason: "breakpoint".into(),
-            context: context.unwrap_or(0),
-            pc: "0xfffff80010001000".into(),
-            breakpoint: Some(1),
-            signal: None,
-            exception: None,
-            exit_code: None,
-        }))
+    fn continue_exec(&mut self, _context: Option<u64>) -> Result<(), Error> {
+        if self.resume_fails {
+            return Err(Error::new(codes::TARGET, "nothing to run"));
+        }
+        Ok(())
     }
 
-    fn interrupt(&mut self) -> Result<Option<StopInfo>, fission_plugin_protocol::Error> {
-        Ok(Some(StopInfo {
-            reason: "interrupt".into(),
-            context: 0,
-            pc: "0xfffff80010001000".into(),
-            breakpoint: None,
-            signal: None,
-            exception: None,
-            exit_code: None,
-        }))
+    fn poll_stop(&mut self, _timeout: Duration) -> Result<Option<StopInfo>, Error> {
+        self.next_stop.take().transpose()
     }
 
-    fn list_modules(&mut self) -> Result<Vec<ModuleEntry>, fission_plugin_protocol::Error> {
+    fn interrupt(&mut self) -> Result<(), Error> {
+        self.interrupts += 1;
+        self.next_stop = Some(Ok(stop("interrupt")));
+        Ok(())
+    }
+
+    fn list_modules(&mut self) -> Result<Vec<ModuleEntry>, Error> {
         Ok(vec![ModuleEntry {
             name: "ntoskrnl.exe".into(),
             base: "0xfffff80010000000".into(),
@@ -346,11 +337,15 @@ fn full_debug_v1_kernel_lifecycle_and_negative_controls() {
     };
     assert_eq!(bp_id, 1);
 
+    p.backend_mut().next_stop = Some(Ok(StopInfo {
+        breakpoint: Some(bp_id),
+        ..stop("breakpoint")
+    }));
     let cont = p.handle_request(&req(8, "debug.continue", json!({})));
-    assert!(matches!(cont.response.outcome, Outcome::Ok { .. }));
-    assert_eq!(cont.notifications.len(), 1);
-    assert_eq!(cont.notifications[0].method, "debug.stopped");
-    assert_eq!(cont.notifications[0].params["reason"], "breakpoint");
+    assert_eq!(ok(cont.response.outcome), json!({}));
+    let stopped = only_frame(p.poll(NO_WAIT));
+    assert_eq!(stopped["params"]["reason"], "breakpoint");
+    assert_eq!(stopped["params"]["breakpoint"], bp_id);
 
     let mods = p.handle_request(&req(9, "debug.modules.list", json!({})));
     match mods.response.outcome {
@@ -532,4 +527,217 @@ fn shutdown_reports_a_failed_detach_and_keeps_the_session() {
     let result = p.handle_request(&req(2, "$/shutdown", json!({})));
     assert_eq!(error_code(result.response.outcome), codes::TARGET);
     assert!(!result.close_after_response);
+}
+
+/// The message in the single frame of a result that keeps the session.
+fn only_frame(result: FrameResult) -> Value {
+    assert!(!result.close);
+    assert_eq!(result.frames.len(), 1, "{result:?}");
+    serde_json::from_slice(&result.frames[0]).unwrap()
+}
+
+fn running_session() -> DebugProvider<FakeTarget> {
+    let (mut p, _) = attached_session();
+    let resumed = p.handle_request(&req(2, "debug.continue", json!({})));
+    assert_eq!(ok(resumed.response.outcome), json!({}));
+    assert!(p.is_running());
+    p
+}
+
+#[test]
+fn a_running_target_sends_exactly_one_stopped_when_it_stops() {
+    let mut p = running_session();
+    for _ in 0..3 {
+        assert_eq!(p.poll(NO_WAIT), FrameResult::default());
+    }
+    p.backend_mut().next_stop = Some(Ok(stop("breakpoint")));
+    assert_eq!(
+        only_frame(p.poll(NO_WAIT)),
+        json!({
+            "version": 1, "method": "debug.stopped",
+            "params": {"reason": "breakpoint", "context": 0, "pc": "0xfffff80010001000"},
+        })
+    );
+    assert!(!p.is_running());
+    // Whatever the backend would say next, a stopped target is not polled.
+    p.backend_mut().next_stop = Some(Ok(stop("breakpoint")));
+    assert_eq!(p.poll(NO_WAIT), FrameResult::default());
+    let read = json!({"address": "0x1000", "size": 1});
+    ok(p.handle_request(&req(3, "debug.memory.read", read))
+        .response
+        .outcome);
+}
+
+#[test]
+fn methods_that_need_a_stopped_target_are_bad_state_while_it_runs() {
+    let mut p = running_session();
+    let breakpoint = json!({"address": "0x1000", "kind": "software"});
+    for (method, params) in [
+        ("debug.attach", json!({"target": {"kind": "pid"}})),
+        ("debug.contexts.list", json!({})),
+        ("debug.registers.read", json!({"context": 0})),
+        (
+            "debug.registers.write",
+            json!({"context": 0, "name": "rax", "value": "0x1"}),
+        ),
+        ("debug.memory.read", json!({"address": "0x1000", "size": 1})),
+        (
+            "debug.memory.write",
+            json!({"address": "0x1000", "bytes": "00"}),
+        ),
+        ("debug.breakpoint.set", breakpoint),
+        ("debug.breakpoint.remove", json!({"id": 1})),
+        ("debug.breakpoint.list", json!({})),
+        ("debug.step", json!({"context": 0})),
+        ("debug.continue", json!({})),
+        ("debug.modules.list", json!({})),
+    ] {
+        let result = p.handle_request(&req(3, method, params));
+        assert_eq!(
+            error_code(result.response.outcome),
+            codes::BAD_STATE,
+            "{method}"
+        );
+        assert!(p.is_running(), "{method}");
+    }
+}
+
+#[test]
+fn interrupt_answers_first_and_the_stop_follows() {
+    let mut p = running_session();
+    let result = p.handle_request(&req(3, "debug.interrupt", json!({})));
+    assert_eq!(ok(result.response.outcome), json!({}));
+    assert!(p.is_running());
+    let stopped = only_frame(p.poll(NO_WAIT));
+    assert_eq!(stopped["method"], "debug.stopped");
+    assert_eq!(stopped["params"]["reason"], "interrupt");
+}
+
+#[test]
+fn detaching_a_running_target_is_not_followed_by_a_stop() {
+    let mut p = running_session();
+    let result = p.handle_request(&req(3, "debug.detach", json!({})));
+    assert_eq!(ok(result.response.outcome), json!({}));
+    assert!(!p.is_running());
+    assert_eq!(p.backend().detach_calls, 1);
+    assert_eq!(p.poll(NO_WAIT), FrameResult::default());
+}
+
+#[test]
+fn interrupting_a_target_that_does_not_run_is_bad_state() {
+    let (mut detached, _) = session();
+    let (mut stopped, _) = attached_session();
+    for p in [&mut detached, &mut stopped] {
+        // `{}` would promise a `debug.stopped` that never comes.
+        let result = p.handle_request(&req(2, "debug.interrupt", json!({})));
+        assert_eq!(error_code(result.response.outcome), codes::BAD_STATE);
+        assert_eq!(p.backend().interrupts, 0);
+    }
+}
+
+#[test]
+fn a_failed_continue_leaves_the_target_stopped() {
+    let (mut p, _) = attached_session();
+    p.backend_mut().resume_fails = true;
+    let result = p.handle_request(&req(2, "debug.continue", json!({})));
+    assert_eq!(error_code(result.response.outcome), codes::TARGET);
+    assert!(!p.is_running());
+    let list = p.handle_request(&req(3, "debug.contexts.list", json!({})));
+    ok(list.response.outcome);
+}
+
+#[test]
+fn a_target_that_exits_while_running_can_be_followed_by_another() {
+    let mut p = running_session();
+    p.backend_mut().next_stop = Some(Ok(StopInfo {
+        exit_code: Some(7),
+        ..stop("exited")
+    }));
+    let stopped = only_frame(p.poll(NO_WAIT));
+    assert_eq!(stopped["params"]["reason"], "exited");
+    assert_eq!(stopped["params"]["exit_code"], 7);
+    let list = p.handle_request(&req(3, "debug.contexts.list", json!({})));
+    assert_eq!(error_code(list.response.outcome), codes::BAD_STATE);
+    let attach = req(4, "debug.attach", json!({"target": {"kind": "pid"}}));
+    ok(p.handle_request(&attach).response.outcome);
+}
+
+#[test]
+fn losing_a_running_target_ends_the_session_without_a_made_up_stop() {
+    let mut p = running_session();
+    p.backend_mut().next_stop = Some(Err(Error::new(codes::TARGET, "link lost")));
+    let result = p.poll(NO_WAIT);
+    assert!(result.close);
+    assert!(result.frames.is_empty(), "{result:?}");
+}
+
+#[test]
+fn a_step_that_does_not_finish_leaves_the_target_running() {
+    let (mut p, _) = attached_session();
+    p.backend_mut().step_error = Some(Error::new(codes::TIMEOUT, "still running"));
+    let step = p.handle_request(&req(2, "debug.step", json!({"context": 0})));
+    assert_eq!(error_code(step.response.outcome), codes::TIMEOUT);
+    assert!(p.is_running());
+    p.backend_mut().next_stop = Some(Ok(stop("step")));
+    assert_eq!(only_frame(p.poll(NO_WAIT))["params"]["reason"], "step");
+}
+
+#[test]
+fn a_step_that_fails_leaves_the_target_stopped() {
+    let (mut p, _) = attached_session();
+    p.backend_mut().step_error = Some(Error::new(codes::TARGET, "no such thread"));
+    let step = p.handle_request(&req(2, "debug.step", json!({"context": 9})));
+    assert_eq!(error_code(step.response.outcome), codes::TARGET);
+    assert!(!p.is_running());
+}
+
+/// Sends every line written to it.
+struct Lines(Sender<Value>);
+
+impl Write for Lines {
+    fn write(&mut self, frame: &[u8]) -> std::io::Result<usize> {
+        self.0.send(serde_json::from_slice(frame)?).unwrap();
+        Ok(frame.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn serve_answers_requests_while_the_target_runs() {
+    let (input, requests) = sync_channel(0);
+    let (sender, output) = channel();
+    let server = std::thread::spawn(move || {
+        let mut provider = DebugProvider::new(FakeTarget::new());
+        serve(&mut provider, &requests, &mut Lines(sender)).unwrap();
+        provider.backend().interrupts
+    });
+    let send = |request: Request| {
+        input
+            .send(serde_json::to_string(&request).unwrap())
+            .unwrap()
+    };
+    let receive = || output.recv_timeout(Duration::from_secs(10)).unwrap();
+
+    send(hello_v1());
+    receive();
+    send(req(1, "debug.attach", json!({"target": {"kind": "pid"}})));
+    receive();
+    send(req(2, "debug.continue", json!({})));
+    assert_eq!(receive(), json!({"version": 1, "id": 2, "result": {}}));
+    send(req(3, "debug.contexts.list", json!({})));
+    assert_eq!(receive()["error"]["code"], "bad_state");
+    send(req(4, "debug.interrupt", json!({})));
+    assert_eq!(receive(), json!({"version": 1, "id": 4, "result": {}}));
+    assert_eq!(receive()["params"]["reason"], "interrupt");
+    send(req(5, "debug.contexts.list", json!({})));
+    assert_eq!(receive()["result"][0]["id"], 0);
+
+    // The peer goes away while the target runs again.
+    send(req(6, "debug.continue", json!({})));
+    receive();
+    drop(input);
+    assert_eq!(server.join().unwrap(), 1);
 }
