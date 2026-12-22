@@ -23,7 +23,7 @@
 | Microbenchmark | `benches/micro.rs` | 주소 파싱/포맷, 정규화, 협상, 요청 인코딩/디코딩 |
 | Scaling benchmark | `benches/scaling.rs` | `functions.list` 직렬화/역직렬화의 입력 크기별 비용 |
 | Allocation benchmark | `benches/allocation.rs` | 주소 포맷, 요청 인코딩/디코딩, 함수 목록 디코딩 할당량 |
-| Fuzz test | `fuzz/` (예약) | `cargo-fuzz` 도입 시 프레임/JSON 파서 대상 추가 |
+| Fuzz test | 루트 `fuzz/` | `cargo-fuzz` 타깃으로 비정상 JSON/프레임 파싱 견고성 검증 |
 | Doc test | `src/lib.rs` 크레이트 문서 예제 | 주소 왕복, 협상, 오류 정규화 예제 |
 | Example | 루트 `examples/` 및 문서 예제 | 프로토콜은 별도 Rust 예제 대신 doc test 사용 |
 

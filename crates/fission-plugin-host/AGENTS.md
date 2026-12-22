@@ -23,9 +23,10 @@
 | Property-based test | 루트 `tests/` 및 크레이트 `tests/` | 프로토콜 수준 불변식은 루트 트랜스크립트/테스트에서 검증 |
 | Snapshot test | 루트 `tests/transcripts/analysis/*.jsonl` | fixture 응답과 v0/v1 세션 트랜스크립트 고정 |
 | Microbenchmark | `benches/micro.rs` | `decode_hex`, 기록된 `list`/`xrefs` 계약 파싱 |
+| API call benchmark | `benches/api.rs` | fixture 호스트 프로세스와 SDK로 실제 요청/응답·인덱스·캐시 비용 측정 |
 | Scaling benchmark | `benches/scaling.rs` | `list` 행 수에 따른 계약+함수 파싱 비용 |
 | Allocation benchmark | `benches/allocation.rs` | `decode_hex`와 100행 `list` 파싱 할당량 |
-| Fuzz test | `fuzz/` (예약) | `cargo-fuzz` 도입 시 Fission CLI envelope/파서 대상 추가 |
+| Fuzz test | 루트 `fuzz/` | `cargo-fuzz` 타깃으로 비정상 JSON/프레임 파싱 견고성 검증 |
 | Doc test | `src/lib.rs` 크레이트 문서 예제 | 공개 계약 파서 `decode_hex` 예제 |
 | Example | 루트 `examples/` | 호환 프로필 스크립트와 fixture/바이너리 사용 예 |
 
@@ -33,6 +34,7 @@
 
 ```sh
 cargo test -p fission-plugin-host
+cargo bench -p fission-plugin-host --bench api
 cargo bench -p fission-plugin-host --bench micro
 cargo bench -p fission-plugin-host --bench scaling
 cargo bench -p fission-plugin-host --bench allocation

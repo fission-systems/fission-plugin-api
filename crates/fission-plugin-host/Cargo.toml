@@ -2,12 +2,26 @@
 name = "fission-plugin-host"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Reference host and Fission CLI contract bridge for the Fission plugin protocol"
+readme = "README.md"
+keywords = ["fission", "plugin", "host", "reverse-engineering"]
+categories = ["development-tools", "command-line-utilities"]
 
 [dependencies]
 fission-plugin-protocol.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+fission-plugin-sdk.workspace = true
+
+[[bench]]
+name = "api"
+harness = false
 
 [[bench]]
 name = "micro"

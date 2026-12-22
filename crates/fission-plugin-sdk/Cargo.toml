@@ -2,7 +2,14 @@
 name = "fission-plugin-sdk"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Synchronous Rust SDK for the Fission plugin protocol"
+readme = "README.md"
+keywords = ["fission", "plugin", "sdk", "reverse-engineering"]
+categories = ["development-tools", "api-bindings"]
 
 [dependencies]
 fission-plugin-protocol.workspace = true

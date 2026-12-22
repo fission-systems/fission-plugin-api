@@ -19,6 +19,18 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo bench --workspace --no-run
+      - name: Package check
+        run: |
+          cargo package -p fission-plugin-protocol --locked --allow-dirty --no-verify
+          cargo package -p fission-plugin-sdk --locked --allow-dirty --list
+          cargo package -p fission-plugin-host --locked --allow-dirty --list
+
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.88.0
+      - run: cargo check --workspace --all-targets --locked
 
   conformance:
     strategy:
