@@ -20,10 +20,7 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo bench --workspace --no-run
       - name: Package check
-        run: |
-          cargo package -p fission-plugin-protocol --locked --allow-dirty --no-verify
-          cargo package -p fission-plugin-sdk --locked --allow-dirty --list
-          cargo package -p fission-plugin-host --locked --allow-dirty --list
+        run: cargo package --workspace --locked --allow-dirty
 
   msrv:
     runs-on: ubuntu-latest
@@ -72,7 +69,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ "${{ matrix.fission }}" = pinned ]; then
-            tag=$(python -c 'import json; print(json.load(open("fission.pin.json"))["release"])')
+            tag=$(python -c 'import json; print(json.load(open("crates/fission-plugin-host/fission.pin.json"))["release"])')
           else
             tag=$(gh release view -R fission-systems/Fission --json tagName -q .tagName)
             echo "FISSION_EXPECT_PIN=0" >> "$GITHUB_ENV"

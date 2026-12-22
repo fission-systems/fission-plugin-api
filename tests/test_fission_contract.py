@@ -18,7 +18,7 @@ HOST = os.environ.get("FISSION_PLUGIN_HOST", str(ROOT / "target/debug" / ("fissi
 CLI = os.environ.get("FISSION_CLI")
 # Any executable the CLI can load; the CLI itself is always at hand.
 TARGET = os.environ.get("FISSION_CONTRACT_TARGET", CLI)
-PIN = json.loads((ROOT / "fission.pin.json").read_text())
+PIN = json.loads((ROOT / "crates/fission-plugin-host" / "fission.pin.json").read_text())
 CANONICAL = re.compile(r"^0x(0|[1-9a-f][0-9a-f]*)$")
 CAPABILITIES = {"functions.list", "memory.read", "binary.info", "sections.list", "imports.list", "exports.list",
                 "strings.list", "disasm.function", "disasm.range", "decompile.function", "xrefs.to", "xrefs.from",

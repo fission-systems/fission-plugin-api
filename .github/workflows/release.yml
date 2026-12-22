@@ -26,13 +26,7 @@ jobs:
       - run: cargo test --workspace --locked
       - run: cargo bench --workspace --no-run --locked
       - name: Package verification
-        run: |
-          cargo package -p fission-plugin-protocol --locked --no-verify
-          # Dependent crates cannot resolve the unpublished path dependency
-          # from crates.io during verification; --list still validates their
-          # metadata, included files and manifest.
-          cargo package -p fission-plugin-sdk --locked --list
-          cargo package -p fission-plugin-host --locked --list
+        run: cargo package --workspace --locked
 
   build-host:
     needs: verify

@@ -18,7 +18,7 @@ Existing scripts / native SDK clients
  Fission analysis engine
 ```
 
-With `--binary`, the host drives Fission's published CLI contract (`fission_cli --contract v1 list|hex|info|strings|disasm|decomp|xrefs ... --json`, contract `fission-cli/1`) for functions, mapped bytes, binary facts, sections, symbols, strings, disassembly, decompilation and cross-references. The Fission release it is checked against is pinned in [`fission.pin.json`](fission.pin.json). All other capabilities must be negotiated. No silent stubs, invented IR, or fabricated analysis results.
+With `--binary`, the host drives Fission's published CLI contract (`fission_cli --contract v1 list|hex|info|strings|disasm|decomp|xrefs ... --json`, contract `fission-cli/1`) for functions, mapped bytes, binary facts, sections, symbols, strings, disassembly, decompilation and cross-references. The Fission release it is checked against is pinned in [`fission.pin.json`](crates/fission-plugin-host/fission.pin.json). All other capabilities must be negotiated. No silent stubs, invented IR, or fabricated analysis results.
 
 ## Quick start
 
@@ -62,11 +62,11 @@ cargo test --workspace
 cargo bench --workspace --no-run
 cargo build --workspace
 PYTHONPATH=python python3 -m unittest discover -s tests -v
-# parity with a real Fission CLI (the release in fission.pin.json):
+# parity with a real Fission CLI (the release in crates/fission-plugin-host/fission.pin.json):
 FISSION_CLI=/path/to/fission_cli PYTHONPATH=python python3 -m unittest discover -s tests -p 'test_fission_contract.py' -v
 ```
 
-Fission's CLI contract is the source of truth. CI downloads the pinned Fission release and checks both its published schemas (`fission_cli schema list|hex`) and the live output through the host; Fission pins the same fields from its side in `crates/fission-cli/tests/integration/plugin_api_contract_cli.rs`. To move to a newer Fission release, bump `fission.pin.json` and let CI confirm.
+Fission's CLI contract is the source of truth. CI downloads the pinned Fission release and checks both its published schemas (`fission_cli schema list|hex`) and the live output through the host; Fission pins the same fields from its side in `crates/fission-cli/tests/integration/plugin_api_contract_cli.rs`. To move to a newer Fission release, bump `crates/fission-plugin-host/fission.pin.json` and let CI confirm.
 
 ## Packaging, MSRV and releases
 
