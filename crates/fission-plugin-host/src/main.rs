@@ -628,19 +628,17 @@ impl Backend {
             }
             Self::Fission { cache, .. } => {
                 let entry = function.address.clone();
-                if let Some((chosen, instructions)) =
-                    cache.disasm_functions.borrow().get(&entry).cloned()
-                {
+                let cached = cache.disasm_functions.borrow().get(&entry).cloned();
+                if let Some((chosen, instructions)) = cached {
+                    if chosen != entry {
+                        return Err(backend_error(format!(
+                            "cached disasm is for {chosen}, the function list puts {} at {entry}",
+                            address(addr)
+                        )));
+                    }
                     return Ok(FunctionDisassembly {
                         function,
-                        instructions: if chosen == entry {
-                            instructions
-                        } else {
-                            return Err(backend_error(format!(
-                                "cached disasm is for {chosen}, the function list puts {} at {entry}",
-                                address(addr)
-                            )));
-                        },
+                        instructions,
                     });
                 }
                 let (chosen, instructions) = fission::parse_disasm_function(self.run(&[
@@ -691,7 +689,8 @@ impl Backend {
                 Ok(all[first..].iter().take(count as usize).cloned().collect())
             }
             Self::Fission { cache, .. } => {
-                if let Some(rows) = cache.disasm_ranges.borrow().get(&(addr, count)).cloned() {
+                let cached = cache.disasm_ranges.borrow().get(&(addr, count)).cloned();
+                if let Some(rows) = cached {
                     return Ok(rows);
                 }
                 let rows = fission::parse_disasm_range(self.run(&[
@@ -732,7 +731,8 @@ impl Backend {
                     )
                 })?,
             Self::Fission { cache, .. } => {
-                if let Some(code) = cache.decompiled.borrow().get(&function.address).cloned() {
+                let cached = cache.decompiled.borrow().get(&function.address).cloned();
+                if let Some(code) = cached {
                     code
                 } else {
                     let code = fission::parse_decompiled(self.run(&[
