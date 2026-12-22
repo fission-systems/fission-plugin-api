@@ -6,6 +6,7 @@
 - 프로토콜: [`crates/fission-plugin-protocol/AGENTS.md`](crates/fission-plugin-protocol/AGENTS.md)
 - 네이티브 SDK: [`crates/fission-plugin-sdk/AGENTS.md`](crates/fission-plugin-sdk/AGENTS.md)
 - 참조 호스트: [`crates/fission-plugin-host/AGENTS.md`](crates/fission-plugin-host/AGENTS.md)
+- Windows 디버그 공급자: [`crates/fission-provider-windbg/AGENTS.md`](crates/fission-provider-windbg/AGENTS.md)
 
 ## 저장소 경계
 
@@ -38,7 +39,7 @@
 | Microbenchmark | `benches/` | 개별 알고리즘 성능 | `benches/micro.rs`, 한 연산의 `ns/op` 출력 |
 | Scaling benchmark | `benches/` | 입력 크기에 따른 성능 변화 | `benches/scaling.rs`, 여러 입력 크기의 `ns/op`와 `ns/item` 출력 |
 | Allocation benchmark | `benches/` | 메모리 할당량 분석 | `benches/allocation.rs`, `allocs/op`와 `bytes/op` 출력 |
-| Fuzz test | `fuzz/` | 비정상 입력에 대한 견고성 검증 | 표준 예약 위치. `cargo-fuzz` 도입 시 크레이트별 `fuzz/`에 추가 |
+| Fuzz test | 루트 `fuzz/` | 비정상 입력에 대한 견고성 검증 | `cargo-fuzz` 중첩 프로젝트. 프로토콜 프레임/호스트 파서 타깃과 주간 워크플로 |
 | Doc test | Rust 문서 주석 (`///`, `//!`) | 공개 API 예제 검증 | 공개 API에 실행 가능한 예제를 두고 `cargo test --doc`로 검증 |
 | Example | `examples/` | 라이브러리 활용 방법 검증 | Rust 라이브러리 예제는 크레이트의 `examples/`, 호환 프로필 스크립트는 루트 `examples/` |
 
@@ -50,10 +51,11 @@ crates/<crate>/
   Cargo.toml
   src/              # 구현 + unit test (mod tests)
   tests/            # integration / regression / property / snapshot
-  benches/          # micro / scaling / allocation (harness = false)
+  benches/          # micro / scaling / allocation / API (harness = false)
     common/         # 벤치마크 공통 하네스 (Cargo 타깃 아님)
   examples/         # 필요 시 Rust 사용 예제
-  fuzz/             # cargo-fuzz 도입 시
+fuzz/               # 루트 cargo-fuzz 프로젝트 (workspace에서 제외)
+corpus/             # 외부/자사 플러그인 호환성 측정 manifest와 runner
 ```
 
 - 벤치마크는 현재 외부 벤치마크 크레이트 없이 표준 라이브러리만 사용합니다.
@@ -80,9 +82,14 @@ cargo build --workspace
 cargo bench -p fission-plugin-protocol --bench micro
 cargo bench -p fission-plugin-sdk --bench scaling
 cargo bench -p fission-plugin-host --bench allocation
+cargo bench -p fission-plugin-host --bench api
 
-# Python 클라이언트/호환성 테스트
+# Python 클라이언트/호환성 테스트와 코퍼스
 PYTHONPATH=python python3 -m unittest discover -s tests -v
+python3 corpus/run_corpus.py
+
+# 퍼즈 (nightly)
+cargo +nightly fuzz build
 ```
 
 - 변경 사항에는 항상 관련 테스트를 추가하거나 갱신합니다.

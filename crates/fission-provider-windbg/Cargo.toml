@@ -2,8 +2,14 @@
 name = "fission-provider-windbg"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+authors.workspace = true
 description = "Out-of-process RFC 0001 debug/1 provider wrapping Windows DbgEng (IDebugClient/IDebugControl/IDebugDataSpaces/IDebugSymbols)"
+readme = "README.md"
+keywords = ["fission", "plugin", "provider", "windbg", "debugging"]
+categories = ["development-tools", "command-line-utilities"]
 
 [dependencies]
 fission-plugin-protocol.workspace = true
@@ -11,7 +17,4 @@ serde.workspace = true
 serde_json.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows = { version = "0.58", features = [
-    "Win32_Foundation",
-    "Win32_System_Diagnostics_Debug_Extensions",
-] }
+windows.workspace = true

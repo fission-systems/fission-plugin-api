@@ -1,0 +1,21 @@
+name: Fuzz
+on:
+  schedule:
+    - cron: '43 4 * * 1'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --locked
+      - name: Build fuzz targets
+        run: cargo fuzz build
+      - name: Fuzz protocol frames
+        run: cargo fuzz run protocol_frames -- -max_total_time=30
+      - name: Fuzz host parsers
+        run: cargo fuzz run host_parsers -- -max_total_time=30

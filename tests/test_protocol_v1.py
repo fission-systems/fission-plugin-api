@@ -118,7 +118,8 @@ class WireV1(unittest.TestCase):
             self.assertEqual(hello["result"]["protocol"], 1)
             self.assertEqual(hello["result"]["peer"]["name"], "fixture")
             namespaces = hello["result"]["namespaces"]
-            self.assertEqual([(n["name"], n["version"]) for n in namespaces], [("analysis", 1)])
+            self.assertEqual([(n["name"], n["version"]) for n in namespaces],
+                             [("analysis", 1), ("edit", 1)])
             self.assertIn("functions.list", namespaces[0]["methods"])
             self.assertEqual(hello["result"]["limits"]["max_in_flight"], 1)
 
@@ -176,6 +177,39 @@ class WireV1(unittest.TestCase):
             self.assertEqual(response["version"], 1)
             self.assertEqual(response["error"]["code"], "version_mismatch")
             self.assertIsNone(host.recv())
+
+    def test_edit_transactions_are_atomic_and_revisioned(self):
+        with Client([HOST, "--fixture", FIXTURE]) as client:
+            self.assertIn("edit.begin", client.capabilities)
+            begin = client.edit_begin()
+            self.assertEqual(begin["base_revision"], 0)
+            transaction = begin["transaction"]
+            client.edit_set_name(transaction, 0x401000, "renamed")
+            client.edit_set_annotation(transaction, 0x401000, "entry function")
+            client.edit_set_type(transaction, 0x401000, "int (void)")
+            self.assertEqual(client.functions()[0]["name"], "main")
+            committed = client.edit_commit(transaction)
+            self.assertEqual(committed, {"revision": 1, "changes": 3})
+            self.assertEqual(client.functions()[0]["name"], "renamed")
+            snapshot = client.edit_snapshot()
+            self.assertEqual(snapshot["revision"], 1)
+            self.assertEqual(snapshot["names"], {"0x401000": "renamed"})
+            self.assertEqual(snapshot["annotations"], {"0x401000": "entry function"})
+            self.assertEqual(snapshot["types"], {"0x401000": "int (void)"})
+
+            with self.assertRaises(ProtocolError) as cm:
+                client.edit_begin(base_revision=0)
+            self.assertEqual(cm.exception.code, "bad_state")
+
+            transaction = client.edit_begin(base_revision=1)["transaction"]
+            client.edit_set_annotation(transaction, 0x401006, "discarded")
+            client.edit_rollback(transaction)
+            self.assertEqual(client.edit_snapshot()["annotations"],
+                             {"0x401000": "entry function"})
+
+            with self.assertRaises(ProtocolError) as cm:
+                client.edit_set_name(transaction, 0x401000, "after rollback")
+            self.assertEqual(cm.exception.code, "bad_state")
 
     def test_v0_session_is_unchanged(self):
         with RawHost() as host:

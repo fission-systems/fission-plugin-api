@@ -18,7 +18,7 @@ Existing scripts / native SDK clients
  Fission analysis engine
 ```
 
-With `--binary`, the host drives Fission's published CLI contract (`fission_cli --contract v1 list|hex|info|strings|disasm|decomp|xrefs ... --json`, contract `fission-cli/1`) for functions, mapped bytes, binary facts, sections, symbols, strings, disassembly, decompilation and cross-references. The Fission release it is checked against is pinned in [`fission.pin.json`](fission.pin.json). All other capabilities must be negotiated. No silent stubs, invented IR, or fabricated analysis results.
+With `--binary`, the host drives Fission's published CLI contract (`fission_cli --contract v1 list|hex|info|strings|disasm|decomp|xrefs ... --json`, contract `fission-cli/1`) for functions, mapped bytes, binary facts, sections, symbols, strings, disassembly, decompilation and cross-references. The Fission release it is checked against is pinned in [`fission.pin.json`](crates/fission-plugin-host/fission.pin.json). All other capabilities must be negotiated. No silent stubs, invented IR, or fabricated analysis results.
 
 ## Quick start
 
@@ -50,8 +50,8 @@ What every profile shares, because it is one engine underneath:
 
 - Disassembly text is Fission's syntax, and decompiled code is Fission's pseudocode, whichever tool's API asks for it. No profile presents it as Hex-Rays, Ghidra, BN IL, angr AIL or r2ghidra output.
 - Functions, xrefs, strings and sections are Fission's analysis. A function with no symbol (Fission marks its name `name_is_generic`, or v0.6.0 leaves it blank) gets the tool's own placeholder name (`sub_401000`, `FUN_00401000`, `fcn.00401000`), derived from the address alone; a real symbol is never renamed, even one that looks generated.
-- Byte-order-dependent reads (`get_wide_dword`, `getInt`, ...) are refused on architectures other than x86, x86-64, ARM and AArch64: the host does not report endianness, so the profile does not guess it.
-- Each method runs one Fission CLI command per session and caches the result; every function's disassembly or decompilation is a separate command. A persistent in-process session is roadmap M1.
+- Byte-order-dependent reads (`get_wide_dword`, `getInt`, ...) use `binary.info.endianness` when the host reports it. x86/x86-64 fall back to little-endian; ARM/AArch64 support both byte orders, so multi-byte reads are refused without an explicit value rather than guessed.
+- The host caches analysis lists, function/xref indexes and repeated disassembly/decompilation within one session. Removing one Fission CLI process per uncached operation requires a persistent Fission CLI runner, which remains roadmap M1 and depends on Fission exposing that runner.
 
 These are source-level compatibility subsets; real third-party plugin compatibility has not been measured. Unsupported operations raise errors rather than masquerading as successful.
 
@@ -62,11 +62,19 @@ cargo test --workspace
 cargo bench --workspace --no-run
 cargo build --workspace
 PYTHONPATH=python python3 -m unittest discover -s tests -v
-# parity with a real Fission CLI (the release in fission.pin.json):
+# parity with a real Fission CLI (the release in crates/fission-plugin-host/fission.pin.json):
 FISSION_CLI=/path/to/fission_cli PYTHONPATH=python python3 -m unittest discover -s tests -p 'test_fission_contract.py' -v
 ```
 
-Fission's CLI contract is the source of truth. CI downloads the pinned Fission release and checks both its published schemas (`fission_cli schema list|hex`) and the live output through the host; Fission pins the same fields from its side in `crates/fission-cli/tests/integration/plugin_api_contract_cli.rs`. To move to a newer Fission release, bump `fission.pin.json` and let CI confirm.
+Fission's CLI contract is the source of truth. CI downloads the pinned Fission release and checks both its published schemas (`fission_cli schema list|hex`) and the live output through the host; Fission pins the same fields from its side in `crates/fission-cli/tests/integration/plugin_api_contract_cli.rs`. To move to a newer Fission release, bump `crates/fission-plugin-host/fission.pin.json` and let CI confirm.
+
+## Packaging, MSRV and releases
+
+- MSRV: Rust 1.88 (`rust-version` in the workspace manifest and checked in CI).
+- `Cargo.lock` is committed; common commands use `--locked` in CI.
+- Crate metadata, READMEs and `CHANGELOG.md` are maintained for crates.io packaging.
+- Tagging `v*` runs `.github/workflows/release.yml`, which verifies formatting, lint, tests, benchmarks and package contents, builds the reference host for Linux/macOS/Windows, publishes the GitHub release artifacts, and publishes crates to crates.io when `CARGO_REGISTRY_TOKEN` is configured.
+- Fuzz targets live in the excluded nested project `fuzz/` and run on a bounded scheduled workflow.
 
 - [Contributor and agent standard](AGENTS.md)
 - [Architecture](docs/ARCHITECTURE.md)

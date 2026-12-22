@@ -2,7 +2,14 @@
 name = "fission-plugin-protocol"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Versioned wire types and protocol helpers for Fission plugin consumers and providers"
+readme = "README.md"
+keywords = ["fission", "plugin", "protocol", "reverse-engineering"]
+categories = ["development-tools", "encoding", "parsing"]
 
 [dependencies]
 serde.workspace = true
