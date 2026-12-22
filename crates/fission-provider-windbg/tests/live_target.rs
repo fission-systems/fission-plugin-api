@@ -1,11 +1,11 @@
 //! How the provider runs, stops and lets go of a live process, checked through
 //! the real binary and DbgEng. The debuggee is this test binary, started again.
-#![cfg(target_os = "windows")]
+#![cfg(all(target_os = "windows", target_arch = "x86_64"))]
 
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
 use windows::Win32::System::Diagnostics::Debug::IsDebuggerPresent;
@@ -22,6 +22,7 @@ const EXIT_CODE: i32 = 7;
 const ACCESS_VIOLATION: u32 = 0xc000_0005;
 
 static LAST_BEAT: AtomicU64 = AtomicU64::new(0);
+static FILLED: AtomicU8 = AtomicU8::new(0);
 
 #[inline(never)]
 extern "C" fn beat(number: u64) {
@@ -49,6 +50,24 @@ fn hold_the_loader_lock() -> ! {
     }
 }
 
+/// Set every bit of `ymm6` and spin, so that the registers stay that way.
+fn fill_a_vector_register() -> ! {
+    assert!(std::arch::is_x86_feature_detected!("avx2"));
+    // SAFETY: AVX2 is there. The block never returns, so it may use any
+    // register, and it writes only `FILLED`.
+    unsafe {
+        std::arch::asm!(
+            "vpcmpeqd ymm6, ymm6, ymm6",
+            "mov byte ptr [{filled}], 1",
+            "2:",
+            "pause",
+            "jmp 2b",
+            filled = in(reg) FILLED.as_ptr(),
+            options(noreturn),
+        )
+    }
+}
+
 /// Runs only when the target is told to `exit`.
 #[inline(never)]
 extern "C" fn leave(code: i32) {
@@ -65,6 +84,7 @@ fn target_process() {
     std::thread::spawn(|| match std::io::stdin().lines().next() {
         Some(Ok(order)) if order == "exit" => leave(EXIT_CODE),
         Some(Ok(order)) if order == "hang" => hold_the_loader_lock(),
+        Some(Ok(order)) if order == "fill" => fill_a_vector_register(),
         // SAFETY: Not safe at all: address 8 is never mapped, and the access
         // violation is the point.
         Some(Ok(order)) if order == "crash" => unsafe {
@@ -81,6 +101,9 @@ fn target_process() {
     // Bounded, so a target that outlives a crashed test still exits.
     for number in 0..6000 {
         beat(number);
+        if FILLED.swap(0, Ordering::SeqCst) != 0 {
+            println!("filled");
+        }
         std::thread::sleep(Duration::from_millis(20));
     }
 }
@@ -131,7 +154,7 @@ impl Target {
         }
     }
 
-    /// Tell the target to `exit`, `crash` or `hang` as soon as it runs.
+    /// Tell the target to `exit`, `crash`, `hang` or `fill` as soon as it runs.
     fn order(&mut self, order: &str) {
         writeln!(self.child.stdin.as_mut().unwrap(), "{order}").unwrap();
     }
@@ -274,6 +297,14 @@ impl Provider {
         let response = self.send(method, params);
         assert!(response["error"].is_null(), "{method}: {response}");
         response["result"].clone()
+    }
+
+    /// Send a request that must fail, and return the error code.
+    fn refused(&mut self, method: &str, params: Value) -> String {
+        let response = self.send(method, params);
+        let code = response["error"]["code"].as_str();
+        code.unwrap_or_else(|| panic!("{method} was accepted: {response}"))
+            .to_string()
     }
 
     /// Let the target run, which must not wait for it to stop.
@@ -599,4 +630,253 @@ fn the_provider_survives_removing_a_breakpoint() {
     );
     provider.request("debug.detach", json!({}));
     target.assert_released();
+}
+
+#[test]
+fn a_hardware_breakpoint_stops_the_target() {
+    let target = Target::start();
+    let mut provider = Provider::attached_to(&target);
+    let id = provider.set_breakpoint(json!({"address": target.beat_at, "kind": "hardware"}));
+    let list = provider.request("debug.breakpoint.list", json!({}));
+    assert_eq!(list[0]["kind"], "hardware", "{list}");
+    for round in 0..3 {
+        provider.resume();
+        let stop = provider.stopped();
+        assert_eq!(stop["reason"], "breakpoint", "{stop}");
+        assert_eq!(stop["breakpoint"], id, "{stop}");
+        assert_eq!(stop["pc"], json!(target.beat_at), "{stop}");
+        // The stop is before `beat` runs, so a later one proves it ran.
+        if round > 0 {
+            target.next_line();
+        }
+    }
+}
+
+#[test]
+fn detach_removes_hardware_breakpoints() {
+    let mut target = Target::start();
+    let mut provider = Provider::attached_to(&target);
+    provider.set_breakpoint(json!({"address": target.leave_at, "kind": "hardware"}));
+    provider.resume();
+    target.assert_running();
+    provider.request("debug.detach", json!({}));
+    // A debug register left armed would kill the target with 0x80000004.
+    target.order("exit");
+    assert_eq!(target.exit_code(), Some(EXIT_CODE));
+}
+
+#[test]
+fn a_breakpoint_parameter_that_cannot_be_honoured_is_refused() {
+    let target = Target::start();
+    let mut provider = Provider::attached_to(&target);
+    for (params, code) in [
+        (
+            json!({"kind": "software", "space": "physical"}),
+            "unsupported",
+        ),
+        (json!({"kind": "watch", "space": "physical"}), "unsupported"),
+        (json!({"kind": "software", "size": 1}), "invalid_params"),
+        (json!({"kind": "hardware", "size": 4}), "invalid_params"),
+    ] {
+        let mut params = params;
+        params["address"] = json!(target.beat_at);
+        assert_eq!(
+            provider.refused("debug.breakpoint.set", params.clone()),
+            code,
+            "{params}"
+        );
+    }
+    assert_eq!(
+        provider.request("debug.breakpoint.list", json!({})),
+        json!([])
+    );
+    provider.set_breakpoint(json!({
+        "address": target.beat_at, "kind": "hardware", "size": 1, "space": "virtual",
+    }));
+}
+
+#[test]
+fn continuing_a_single_context_is_unsupported() {
+    let target = Target::start();
+    let mut provider = Provider::attached_to(&target);
+    let context = provider.request("debug.contexts.list", json!({}))[0]["id"].clone();
+    // The engine resumes every thread, so `{}` would claim more than it does.
+    let code = provider.refused("debug.continue", json!({"context": context}));
+    assert_eq!(code, "unsupported");
+    target.assert_frozen();
+    provider.resume();
+    target.assert_running();
+}
+
+#[test]
+fn a_context_that_does_not_exist_is_not_found() {
+    let target = Target::start();
+    let mut provider = Provider::attached_to(&target);
+    let context = provider.request("debug.contexts.list", json!({}))[0]["id"]
+        .as_u64()
+        .unwrap();
+    let address = &target.last_beat_at;
+    let read = json!({"address": address, "size": 8, "context": context});
+    provider.request("debug.memory.read", read);
+    // The second one names a real thread once it is cut to 32 bits.
+    for missing in [9999, context + (1 << 32)] {
+        for (method, params) in [
+            (
+                "debug.memory.read",
+                json!({"address": address, "size": 8, "context": missing}),
+            ),
+            (
+                "debug.memory.write",
+                json!({"address": address, "bytes": "00", "context": missing}),
+            ),
+            ("debug.registers.read", json!({"context": missing})),
+            (
+                "debug.registers.write",
+                json!({"context": missing, "name": "rax", "value": "0x1"}),
+            ),
+            ("debug.step", json!({"context": missing})),
+        ] {
+            assert_eq!(provider.refused(method, params), "not_found", "{method}");
+        }
+    }
+    target.assert_frozen();
+}
+
+/// Read `names` from the first thread, as `(bits, value)`.
+fn registers(provider: &mut Provider, names: &[&str]) -> Vec<(u64, String)> {
+    let params = json!({"context": first_context(provider), "names": names});
+    let result = provider.request("debug.registers.read", params);
+    result
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|register| {
+            (
+                register["bits"].as_u64().unwrap(),
+                register["value"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect()
+}
+
+fn first_context(provider: &mut Provider) -> u64 {
+    provider.request("debug.contexts.list", json!({}))[0]["id"]
+        .as_u64()
+        .unwrap()
+}
+
+#[test]
+fn registers_are_read_at_their_own_width() {
+    let target = Target::start();
+    let mut provider = Provider::attached_to(&target);
+    let names = [
+        "rax", "eax", "ax", "al", "ah", "zf", "iopl", "cs", "efl", "mm0", "st0", "xmm0", "ymm0l",
+        "ymm0h",
+    ];
+    let widths: Vec<u64> = registers(&mut provider, &names)
+        .into_iter()
+        .map(|(bits, _)| bits)
+        .collect();
+    assert_eq!(
+        widths,
+        [64, 32, 16, 8, 8, 1, 2, 16, 32, 64, 80, 128, 128, 128]
+    );
+}
+
+#[test]
+fn a_wide_register_round_trips_whole() {
+    let target = Target::start();
+    let mut provider = Provider::attached_to(&target);
+    let context = first_context(&mut provider);
+    for (name, value) in [
+        ("xmm0", "0x112233445566778899aabbccddeeff01"),
+        // 1.0 in the 80-bit format of the x87.
+        ("st1", "0x3fff8000000000000000"),
+        ("mm3", "0x1122334455667788"),
+        ("eax", "0xfedcba98"),
+        ("cs", "0x33"),
+    ] {
+        let write = json!({"context": context, "name": name, "value": value});
+        provider.request("debug.registers.write", write);
+        assert_eq!(registers(&mut provider, &[name])[0].1, value, "{name}");
+    }
+}
+
+#[test]
+fn a_register_value_that_does_not_fit_is_refused() {
+    let target = Target::start();
+    let mut provider = Provider::attached_to(&target);
+    let context = first_context(&mut provider);
+    let before = registers(&mut provider, &["cs", "rax"]);
+    for (name, value) in [
+        ("cs", "0x10033"),
+        ("eax", "0x100000000"),
+        ("al", "0x100"),
+        ("zf", "0x2"),
+        ("rax", "0x10000000000000000"),
+    ] {
+        let write = json!({"context": context, "name": name, "value": value});
+        let code = provider.refused("debug.registers.write", write);
+        assert_eq!(code, "invalid_params", "{name}");
+    }
+    assert_eq!(registers(&mut provider, &["cs", "rax"]), before);
+}
+
+#[test]
+fn a_register_the_engine_cannot_carry_whole_is_unsupported() {
+    let target = Target::start();
+    let mut provider = Provider::attached_to(&target);
+    let context = first_context(&mut provider);
+    for name in ["ymm0", "YMM1", "zmm0", "zmm0h"] {
+        let read = json!({"context": context, "names": [name]});
+        let code = provider.refused("debug.registers.read", read);
+        assert_eq!(code, "unsupported", "{name}");
+        let write = json!({"context": context, "name": name, "value": "0x1"});
+        let code = provider.refused("debug.registers.write", write);
+        assert_eq!(code, "unsupported", "{name}");
+    }
+}
+
+#[test]
+fn a_fifth_debug_register_breakpoint_is_refused() {
+    let target = Target::start();
+    let mut provider = Provider::attached_to(&target);
+    let next_to_leave = u64::from_str_radix(&target.leave_at[2..], 16).unwrap() + 1;
+    // Three that are never hit, and one that is.
+    for params in [
+        json!({"address": target.leave_at, "kind": "hardware"}),
+        json!({"address": format!("{next_to_leave:#x}"), "kind": "hardware"}),
+        json!({"address": target.leave_at, "kind": "watch", "access": "w"}),
+    ] {
+        provider.set_breakpoint(params);
+    }
+    let last = provider.set_breakpoint(json!({"address": target.beat_at, "kind": "hardware"}));
+    let fifth = json!({"address": target.last_beat_at, "kind": "watch", "access": "w", "size": 8});
+    let code = provider.refused("debug.breakpoint.set", fifth.clone());
+    assert_eq!(code, "resource_exhausted");
+    // Breakpoint instructions need no debug register.
+    let software = provider.set_breakpoint(json!({"address": target.leave_at, "kind": "software"}));
+    provider.request("debug.breakpoint.remove", json!({"id": software}));
+    provider.resume();
+    assert_eq!(provider.stopped()["breakpoint"], last);
+    provider.request("debug.breakpoint.remove", json!({"id": last}));
+    provider.set_breakpoint(fifth);
+    provider.resume();
+    assert_eq!(provider.stopped()["reason"], "watchpoint");
+}
+
+#[test]
+fn the_halves_of_a_vector_register_hold_its_value() {
+    let mut target = Target::start();
+    target.order("fill");
+    while target.next_line() != "filled" {}
+    let mut provider = Provider::attached_to(&target);
+    let ones = json!(format!("0x{}", "f".repeat(32)));
+    let contexts = provider.request("debug.contexts.list", json!({}));
+    let filled = contexts.as_array().unwrap().iter().any(|context| {
+        let read = json!({"context": context["id"], "names": ["ymm6l", "ymm6h"]});
+        let halves = provider.request("debug.registers.read", read);
+        halves[0]["value"] == ones && halves[1]["value"] == ones
+    });
+    assert!(filled, "no thread has all of `ymm6` set in {contexts}");
 }

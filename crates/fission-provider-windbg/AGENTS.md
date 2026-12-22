@@ -20,8 +20,21 @@ Windows에서는 `DbgEng` COM 인터페이스(`IDebugClient`, `IDebugControl`,
   프로세스에 붙어 `debug.continue`가 바로 응답하는지, `debug.interrupt`·중단점·
   감시점·예외·종료가 맞는 사유의 `debug.stopped` 하나로 오는지, `debug.detach`·
   `$/shutdown`·stdin 종료가 대상을 디버거 없이 계속 실행되게 풀어 주는지 검증.
-  비-Windows에서는 빈 테스트이므로, `src/dbgeng.rs`를 바꾸면 Windows에서 실행하거나
-  CI의 `conformance (windows-latest)` 결과를 확인합니다.
+  `hardware` 중단점, 레지스터의 실제 폭과 값, 없는 `context`, 엔진이 할 수 없는
+  요청의 거부도 여기서 검증합니다. x86-64 Windows 전용이며 그 밖에서는 빈
+  테스트이므로, `src/dbgeng.rs`를 바꾸면 Windows에서 실행하거나 CI의
+  `conformance (windows-latest)` 결과를 확인합니다.
+
+## 무시하지 않고 지어내지 않기
+
+- 받은 파라미터를 적용할 수 없으면 거부합니다. 거부하는 요청의 목록은
+  [`README.md`](README.md)에 있으며, 바꾸면 함께 갱신합니다.
+- DbgEng가 성공이라고 답해도 믿을 수 없는 경우가 있습니다. 넓은 값은 잘라서
+  쓰고, `ymm`·`zmm`에는 128비트 타입을 붙이며, 디버그 레지스터를 넘는 중단점은
+  받아 놓고 실행할 때 대상을 잃습니다. 엔진을 부르기 전에 확인합니다.
+- 레지스터 폭은 값의 타입이 아니라 `GetDescription`으로 정합니다. `al` 같은 부분
+  레지스터는 타입이 상위 레지스터와 같고 `SubregLength`만 다릅니다.
+- 값을 얻지 못하면 기본값이나 만든 이름으로 채우지 않고 요청 전체를 실패시킵니다.
 
 ## 실행 중인 대상
 

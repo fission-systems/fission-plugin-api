@@ -209,7 +209,8 @@ pub trait DebugTargetBackend {
     /// Step and wait for the stop. A `timeout` error means that the target
     /// still runs, and that `poll_stop` will report the stop.
     fn step(&mut self, context: u64, over: bool) -> Result<StopInfo, Error>;
-    /// Let the target run, without waiting for it to stop.
+    /// Let the target run, without waiting for it to stop. A backend that
+    /// cannot resume just `context` answers `unsupported`.
     fn continue_exec(&mut self, context: Option<u64>) -> Result<(), Error>;
     /// Wait up to `timeout` for the running target to stop. `None` means that
     /// it still runs; an error, that it is lost. After a stop with reason
@@ -593,7 +594,7 @@ impl<B: DebugTargetBackend> DebugProvider<B> {
         let name = required_str(params, "name")?;
         let value = required_str(params, "value")?;
         // Validate canonical hex value before calling backend.
-        let _ = parse_address(value)?;
+        parse_register_value(value)?;
         self.backend.write_register(context, name, value)?;
         Ok(json!({}))
     }
@@ -660,6 +661,12 @@ impl<B: DebugTargetBackend> DebugProvider<B> {
                 ));
             }
         };
+        if access.is_some() && kind != "watch" {
+            return Err(Error::new(
+                codes::INVALID_PARAMS,
+                "`access` applies only to `watch` breakpoints",
+            ));
+        }
         let size = optional_u64(params, "size")?
             .map(|n| {
                 u32::try_from(n).map_err(|_| Error::new(codes::INVALID_PARAMS, "size overflow"))
@@ -872,6 +879,21 @@ fn optional_u64(params: &Value, key: &str) -> Result<Option<u64>, Error> {
             format!("`{key}` must be an integer"),
         )),
     }
+}
+
+/// A register value: a hex string in the canonical form of an address, as wide
+/// as the widest register a backend carries.
+pub(crate) fn parse_register_value(value: &str) -> Result<u128, Error> {
+    value
+        .strip_prefix("0x")
+        .and_then(|digits| u128::from_str_radix(digits, 16).ok())
+        .filter(|number| format!("0x{number:x}") == value)
+        .ok_or_else(|| {
+            Error::new(
+                codes::INVALID_PARAMS,
+                "`value` must be canonical lowercase hex of at most 128 bits",
+            )
+        })
 }
 
 fn required_address(params: &Value, key: &str) -> Result<u64, Error> {
