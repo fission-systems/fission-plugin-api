@@ -5,7 +5,7 @@
 //! - `IDebugControl`: `GetActualProcessorType`, `WaitForEvent`, `AddBreakpoint`/`RemoveBreakpoint`,
 //!   `SetExecutionStatus`, `SetInterrupt`, `GetLastEventInformation`
 //! - `IDebugDataSpaces`: `ReadVirtual`/`WriteVirtual`, `ReadPhysical`/`WritePhysical`
-//! - `IDebugRegisters`: `GetIndexByName`, `GetValue`, `SetValue`
+//! - `IDebugRegisters`: `GetIndexByName`, `GetDescription`, `GetValue`, `SetValue`
 //! - `IDebugSymbols`: `GetNumberModules`, `GetModuleByIndex`, `GetModuleParameters`, `GetModuleNameString`
 //! - `IDebugSystemObjects`: `GetNumberThreads`, `GetThreadIdsByIndex`, `SetCurrentThreadId`
 //!
@@ -18,10 +18,10 @@
 //! longer breaks in, and the next wait crashes if a breakpoint is set.
 
 use crate::{
-    AttachInfo, BreakpointInfo, BreakpointRequest, DebugContext, DebugTargetBackend, MemorySpace,
-    ModuleEntry, RegisterValue, StopInfo, PROVIDER_NAME,
+    parse_register_value, AttachInfo, BreakpointInfo, BreakpointRequest, DebugContext,
+    DebugTargetBackend, MemorySpace, ModuleEntry, RegisterValue, StopInfo, PROVIDER_NAME,
 };
-use fission_plugin_protocol::{address, codes, parse_address, Error};
+use fission_plugin_protocol::{address, codes, Error};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::ffi::CString;
@@ -41,14 +41,19 @@ use windows::Win32::System::Diagnostics::Debug::Extensions::{
     DEBUG_ENGOPT_INITIAL_BREAK, DEBUG_EVENT_BREAKPOINT, DEBUG_EVENT_EXCEPTION,
     DEBUG_EVENT_EXIT_PROCESS, DEBUG_INTERRUPT_ACTIVE, DEBUG_LAST_EVENT_INFO_BREAKPOINT,
     DEBUG_LAST_EVENT_INFO_EXCEPTION, DEBUG_LAST_EVENT_INFO_EXIT_PROCESS, DEBUG_MODNAME_MODULE,
-    DEBUG_MODULE_PARAMETERS, DEBUG_STATUS_GO, DEBUG_STATUS_STEP_INTO, DEBUG_STATUS_STEP_OVER,
-    DEBUG_VALUE, DEBUG_VALUE_INT32, DEBUG_VALUE_INT64,
+    DEBUG_MODULE_PARAMETERS, DEBUG_REGISTER_DESCRIPTION, DEBUG_REGISTER_SUB_REGISTER,
+    DEBUG_STATUS_GO, DEBUG_STATUS_STEP_INTO, DEBUG_STATUS_STEP_OVER, DEBUG_VALUE,
+    DEBUG_VALUE_FLOAT128, DEBUG_VALUE_FLOAT32, DEBUG_VALUE_FLOAT64, DEBUG_VALUE_FLOAT80,
+    DEBUG_VALUE_INT16, DEBUG_VALUE_INT32, DEBUG_VALUE_INT64, DEBUG_VALUE_INT8,
+    DEBUG_VALUE_VECTOR128, DEBUG_VALUE_VECTOR64,
 };
 
 /// How long `debug.attach` and `debug.step` wait for their stop.
 const WAIT_TIMEOUT: Duration = Duration::from_secs(30);
 /// `INFINITE` from `winbase.h`.
 const INFINITE: u32 = u32::MAX;
+/// DR0 to DR3, shared by `hardware` and `watch` breakpoints.
+const DEBUG_REGISTERS: usize = 4;
 const IMAGE_FILE_MACHINE_I386: u32 = 0x014c;
 const IMAGE_FILE_MACHINE_AMD64: u32 = 0x8664;
 const IMAGE_FILE_MACHINE_ARM64: u32 = 0xaa64;
@@ -97,6 +102,14 @@ impl Drop for DbgEngSession {
             eprintln!("{PROVIDER_NAME}: {}", error.message);
         }
     }
+}
+
+/// One register, as `GetDescription` describes it.
+struct Register {
+    index: u32,
+    /// `DEBUG_VALUE_*`, the type the engine reads and writes it in.
+    value_type: u32,
+    bits: u32,
 }
 
 /// The engine and its session. It never leaves the thread it was made on.
@@ -253,9 +266,9 @@ impl DebugTargetBackend for DbgEngBackend {
         address: u64,
         size: usize,
         space: MemorySpace,
-        _context: Option<u64>,
+        context: Option<u64>,
     ) -> Result<Vec<u8>, Error> {
-        self.call(move |engine| engine.read_memory(address, size, space))
+        self.call(move |engine| engine.read_memory(address, size, space, context))
     }
 
     fn write_memory(
@@ -263,10 +276,10 @@ impl DebugTargetBackend for DbgEngBackend {
         address: u64,
         bytes: &[u8],
         space: MemorySpace,
-        _context: Option<u64>,
+        context: Option<u64>,
     ) -> Result<(), Error> {
         let bytes = bytes.to_vec();
-        self.call(move |engine| engine.write_memory(address, &bytes, space))
+        self.call(move |engine| engine.write_memory(address, &bytes, space, context))
     }
 
     fn set_breakpoint(&mut self, req: BreakpointRequest) -> Result<u64, Error> {
@@ -291,7 +304,13 @@ impl DebugTargetBackend for DbgEngBackend {
         self.poll_stop(WAIT_TIMEOUT)?.ok_or_else(still_running)
     }
 
-    fn continue_exec(&mut self, _context: Option<u64>) -> Result<(), Error> {
+    fn continue_exec(&mut self, context: Option<u64>) -> Result<(), Error> {
+        if context.is_some() {
+            return Err(Error::new(
+                codes::UNSUPPORTED,
+                "DbgEng resumes every context; send `debug.continue` without `context`",
+            ));
+        }
         self.run(None, DEBUG_STATUS_GO)
     }
 
@@ -405,16 +424,24 @@ impl Engine {
         })
     }
 
-    fn machine_identity(session: &DbgEngSession) -> (String, String) {
+    fn machine_identity(session: &DbgEngSession) -> Result<(String, String), Error> {
         // SAFETY: GetActualProcessorType writes a plain u32 out-param.
-        let machine =
-            unsafe { session.control.GetActualProcessorType() }.unwrap_or(IMAGE_FILE_MACHINE_AMD64);
-        match machine {
-            IMAGE_FILE_MACHINE_AMD64 => ("x86_64".into(), "x86:LE:64:default".into()),
-            IMAGE_FILE_MACHINE_I386 => ("x86".into(), "x86:LE:32:default".into()),
-            IMAGE_FILE_MACHINE_ARM64 => ("aarch64".into(), "AARCH64:LE:64:v8A".into()),
-            other => (format!("unknown_0x{other:x}"), "unknown".into()),
+        identify(unsafe { session.control.GetActualProcessorType() })
+    }
+
+    /// Make `context` the current thread or CPU. DbgEng takes 32 bits, so an id
+    /// it does not have must not be cut down to one that it does.
+    fn select_context(session: &DbgEngSession, context: u64) -> Result<(), Error> {
+        let contexts = Self::query_contexts(session)?;
+        if !contexts.iter().any(|known| known.id == context) {
+            return Err(Error::new(
+                codes::NOT_FOUND,
+                format!("unknown context {context}"),
+            ));
         }
+        // SAFETY: Switches the DbgEng logical thread/CPU context.
+        unsafe { session.sysobj.SetCurrentThreadId(context as u32) }
+            .map_err(|e| dbg_err("SetCurrentThreadId", e))
     }
 
     /// Let the target run, and return when it stops or `timeout_ms` passes.
@@ -442,9 +469,7 @@ impl Engine {
     fn set_running(&mut self, context: Option<u64>, status: u32) -> Result<(), Error> {
         let session = self.require()?;
         if let Some(context) = context {
-            // SAFETY: Switches the DbgEng logical thread/CPU context.
-            unsafe { session.sysobj.SetCurrentThreadId(context as u32) }
-                .map_err(|e| dbg_err("SetCurrentThreadId", e))?;
+            Self::select_context(session, context)?;
         }
         // SAFETY: Takes a plain status code.
         unsafe { session.control.SetExecutionStatus(status) }
@@ -635,7 +660,7 @@ impl Engine {
 
         Self::wait(&session, WAIT_TIMEOUT.as_millis() as u32)?;
         let stop = Self::stop_here(&session, "interrupt")?;
-        let (arch, language_id) = Self::machine_identity(&session);
+        let (arch, language_id) = Self::machine_identity(&session)?;
         let contexts = Self::query_contexts(&session)?;
         let interrupter = Interrupter(Interface::as_raw(&session.control));
         self.session = Some(session);
@@ -663,34 +688,27 @@ impl Engine {
         names: Option<&[String]>,
     ) -> Result<Vec<RegisterValue>, Error> {
         let session = self.require()?;
-        // SAFETY: Switches the DbgEng logical thread/CPU context.
-        unsafe { session.sysobj.SetCurrentThreadId(context as u32) }
-            .map_err(|e| dbg_err("SetCurrentThreadId", e))?;
+        Self::select_context(session, context)?;
 
         let selected: Vec<String> = match names {
             Some(list) => list.to_vec(),
-            None => default_register_names(Self::machine_identity(session).0.as_str()),
+            None => default_register_names(Self::machine_identity(session)?.0.as_str()),
         };
 
         let mut out = Vec::with_capacity(selected.len());
         for name in selected {
-            let c_name = cstr(&name)?;
-            // SAFETY: Resolves a register name to its DbgEng register index.
-            let index = unsafe { session.regs.GetIndexByName(PCSTR(c_name.as_ptr().cast())) }
-                .map_err(|e| dbg_err("GetIndexByName", e))?;
-            let mut val = DEBUG_VALUE::default();
+            let register = Self::find_register(session, &name)?;
+            let mut value = DEBUG_VALUE::default();
             // SAFETY: Reads the register value into a zero-initialized DEBUG_VALUE.
-            unsafe { session.regs.GetValue(index, &mut val) }
+            unsafe { session.regs.GetValue(register.index, &mut value) }
                 .map_err(|e| dbg_err("GetValue", e))?;
-            let (bits, raw) = match val.Type {
-                DEBUG_VALUE_INT32 => (32, u64::from(unsafe { val.Anonymous.I32 })),
-                DEBUG_VALUE_INT64 => (64, unsafe { val.Anonymous.Anonymous.I64 }),
-                _ => (64, unsafe { val.Anonymous.Anonymous.I64 }),
-            };
+            // SAFETY: Every value type is plain little-endian bytes from the
+            // start of the union, and every bit pattern is a valid byte.
+            let raw = u128::from_le_bytes(unsafe { value.Anonymous.VI8 });
             out.push(RegisterValue {
                 name,
-                bits,
-                value: address(raw),
+                bits: register.bits,
+                value: format!("0x{:x}", raw & (u128::MAX >> (128 - register.bits))),
             });
         }
         Ok(out)
@@ -698,21 +716,63 @@ impl Engine {
 
     fn write_register(&mut self, context: u64, name: &str, value_hex: &str) -> Result<(), Error> {
         let session = self.require()?;
-        let parsed = parse_address(value_hex)?;
-        // SAFETY: Switches the DbgEng logical thread/CPU context.
-        unsafe { session.sysobj.SetCurrentThreadId(context as u32) }
-            .map_err(|e| dbg_err("SetCurrentThreadId", e))?;
+        let parsed = parse_register_value(value_hex)?;
+        Self::select_context(session, context)?;
+        let register = Self::find_register(session, name)?;
+        // DbgEng would cut a wider value down and report success.
+        if parsed > u128::MAX >> (128 - register.bits) {
+            return Err(Error::new(
+                codes::INVALID_PARAMS,
+                format!(
+                    "{value_hex} does not fit the {}-bit register `{name}`",
+                    register.bits
+                ),
+            ));
+        }
+        let mut value = DEBUG_VALUE {
+            Type: register.value_type,
+            ..Default::default()
+        };
+        value.Anonymous.VI8 = parsed.to_le_bytes();
+        // SAFETY: `value` holds a value of the register's own type.
+        unsafe { session.regs.SetValue(register.index, &value) }.map_err(|e| dbg_err("SetValue", e))
+    }
+
+    fn find_register(session: &DbgEngSession, name: &str) -> Result<Register, Error> {
+        let unsupported = || {
+            Error::new(
+                codes::UNSUPPORTED,
+                format!("DbgEng cannot carry the whole value of register `{name}`"),
+            )
+        };
+        if is_wider_than_a_value(name) {
+            return Err(unsupported());
+        }
         let c_name = cstr(name)?;
         // SAFETY: Resolves a register name to its DbgEng register index.
         let index = unsafe { session.regs.GetIndexByName(PCSTR(c_name.as_ptr().cast())) }
             .map_err(|e| dbg_err("GetIndexByName", e))?;
-        let mut val = DEBUG_VALUE {
-            Type: DEBUG_VALUE_INT64,
-            ..Default::default()
+        let mut description = DEBUG_REGISTER_DESCRIPTION::default();
+        // SAFETY: Writes only `description`; the name is not asked for.
+        unsafe {
+            session
+                .regs
+                .GetDescription(index, None, None, Some(&mut description))
+        }
+        .map_err(|e| dbg_err("GetDescription", e))?;
+        // A sub-register such as `al` has the type of the register it is in.
+        let bits = if description.Flags & DEBUG_REGISTER_SUB_REGISTER != 0 {
+            Some(description.SubregLength)
+        } else {
+            value_bits(description.Type)
         };
-        val.Anonymous.Anonymous.I64 = parsed;
-        // SAFETY: Writes a valid 64-bit integer register value.
-        unsafe { session.regs.SetValue(index, &val) }.map_err(|e| dbg_err("SetValue", e))
+        Ok(Register {
+            index,
+            value_type: description.Type,
+            bits: bits
+                .filter(|bits| (1..=128).contains(bits))
+                .ok_or_else(unsupported)?,
+        })
     }
 
     fn read_memory(
@@ -720,8 +780,12 @@ impl Engine {
         offset: u64,
         size: usize,
         space: MemorySpace,
+        context: Option<u64>,
     ) -> Result<Vec<u8>, Error> {
         let session = self.require()?;
+        if let Some(context) = context {
+            Self::select_context(session, context)?;
+        }
         let mut buf = vec![0u8; size];
         let mut bytes_read = 0u32;
         // SAFETY: `buf` provides `size` writable bytes and `bytes_read` is a valid out-pointer.
@@ -746,8 +810,17 @@ impl Engine {
         Ok(buf)
     }
 
-    fn write_memory(&mut self, offset: u64, bytes: &[u8], space: MemorySpace) -> Result<(), Error> {
+    fn write_memory(
+        &mut self,
+        offset: u64,
+        bytes: &[u8],
+        space: MemorySpace,
+        context: Option<u64>,
+    ) -> Result<(), Error> {
         let session = self.require()?;
+        if let Some(context) = context {
+            Self::select_context(session, context)?;
+        }
         let mut written = 0u32;
         // SAFETY: `bytes` provides `bytes.len()` readable bytes and `written` is a valid out-pointer.
         let res = unsafe {
@@ -781,7 +854,52 @@ impl Engine {
 
     fn set_breakpoint(&mut self, req: BreakpointRequest) -> Result<u64, Error> {
         let session = self.require_mut()?;
-        let bp_type = if req.kind == "watch" {
+        if req.space == MemorySpace::Physical {
+            return Err(Error::new(
+                codes::UNSUPPORTED,
+                "DbgEng breakpoints take virtual addresses only",
+            ));
+        }
+        // An execution breakpoint has no size of its own; 1 is what a debug
+        // register needs for one.
+        let size_fits = match req.kind.as_str() {
+            "watch" => true,
+            "hardware" => matches!(req.size, None | Some(1)),
+            _ => req.size.is_none(),
+        };
+        if !size_fits {
+            return Err(Error::new(
+                codes::INVALID_PARAMS,
+                format!("`size` does not apply to a `{}` breakpoint", req.kind),
+            ));
+        }
+        // What a debug register watches for, or `None` for a breakpoint
+        // instruction.
+        let data = match req.kind.as_str() {
+            "watch" => Some((
+                req.size.unwrap_or(1),
+                match req.access.as_deref() {
+                    Some("r") => DEBUG_BREAK_READ,
+                    Some("w") => DEBUG_BREAK_WRITE,
+                    _ => DEBUG_BREAK_READ | DEBUG_BREAK_WRITE,
+                },
+            )),
+            "hardware" => Some((1, DEBUG_BREAK_EXECUTE)),
+            _ => None,
+        };
+        // The engine accepts more, then loses the target when it resumes.
+        let registers_used = session
+            .breakpoints
+            .values()
+            .filter(|(_, breakpoint)| breakpoint.kind != "software")
+            .count();
+        if data.is_some() && registers_used >= DEBUG_REGISTERS {
+            return Err(Error::new(
+                codes::RESOURCE_EXHAUSTED,
+                format!("all {DEBUG_REGISTERS} debug registers are in use"),
+            ));
+        }
+        let bp_type = if data.is_some() {
             DEBUG_BREAKPOINT_DATA
         } else {
             DEBUG_BREAKPOINT_CODE
@@ -794,16 +912,8 @@ impl Engine {
         unsafe {
             bp.SetOffset(req.address)
                 .map_err(|e| dbg_err("SetOffset", e))?;
-            if req.kind == "watch" {
-                let access = match req.access.as_deref() {
-                    Some("r") => DEBUG_BREAK_READ,
-                    Some("w") => DEBUG_BREAK_WRITE,
-                    _ => DEBUG_BREAK_READ | DEBUG_BREAK_WRITE,
-                };
-                bp.SetDataParameters(req.size.unwrap_or(1), access)
-                    .map_err(|e| dbg_err("SetDataParameters", e))?;
-            } else if req.kind == "hardware" {
-                bp.SetDataParameters(1, DEBUG_BREAK_EXECUTE)
+            if let Some((size, access)) = data {
+                bp.SetDataParameters(size, access)
                     .map_err(|e| dbg_err("SetDataParameters", e))?;
             }
             bp.AddFlags(DEBUG_BREAKPOINT_ENABLED)
@@ -857,24 +967,20 @@ impl Engine {
         let mut out = Vec::with_capacity(loaded as usize);
         for index in 0..loaded {
             // SAFETY: Reads the image base of module `index`.
-            let Ok(base) = (unsafe { session.symbols.GetModuleByIndex(index) }) else {
-                continue;
-            };
+            let base = unsafe { session.symbols.GetModuleByIndex(index) }
+                .map_err(|e| dbg_err("GetModuleByIndex", e))?;
             let mut params = DEBUG_MODULE_PARAMETERS::default();
             // SAFETY: Writes parameters for module at `base`.
-            if unsafe {
+            unsafe {
                 session
                     .symbols
                     .GetModuleParameters(1, Some(&base), 0, &mut params)
             }
-            .is_err()
-            {
-                continue;
-            }
+            .map_err(|e| dbg_err("GetModuleParameters", e))?;
             let mut name_buf = vec![0u8; 256];
             let mut name_len = 0u32;
             // SAFETY: `name_buf` provides 256 writable bytes for the ANSI module name.
-            let name = if unsafe {
+            let query = unsafe {
                 session.symbols.GetModuleNameString(
                     DEBUG_MODNAME_MODULE,
                     index,
@@ -882,17 +988,8 @@ impl Engine {
                     Some(&mut name_buf),
                     Some(&mut name_len),
                 )
-            }
-            .is_ok()
-            {
-                let end = name_buf
-                    .iter()
-                    .position(|&b| b == 0)
-                    .unwrap_or(name_buf.len());
-                String::from_utf8_lossy(&name_buf[..end]).into_owned()
-            } else {
-                format!("mod_0x{base:x}")
             };
+            let name = module_name(query, &name_buf, base)?;
             out.push(ModuleEntry {
                 name,
                 base: address(base),
@@ -902,6 +999,61 @@ impl Engine {
         }
         Ok(out)
     }
+}
+
+/// The `arch` and SLEIGH `language_id` of the processor type DbgEng reports.
+fn identify(machine: windows::core::Result<u32>) -> Result<(String, String), Error> {
+    let machine = machine.map_err(|e| dbg_err("GetActualProcessorType", e))?;
+    let (arch, language_id) = match machine {
+        IMAGE_FILE_MACHINE_AMD64 => ("x86_64", "x86:LE:64:default"),
+        IMAGE_FILE_MACHINE_I386 => ("x86", "x86:LE:32:default"),
+        IMAGE_FILE_MACHINE_ARM64 => ("aarch64", "AARCH64:LE:64:v8A"),
+        other => {
+            return Err(Error::new(
+                codes::UNSUPPORTED,
+                format!("no `language_id` for processor type {other:#x}"),
+            ))
+        }
+    };
+    Ok((arch.into(), language_id.into()))
+}
+
+/// The module name DbgEng wrote into `buffer`.
+fn module_name(
+    query: windows::core::Result<()>,
+    buffer: &[u8],
+    base: u64,
+) -> Result<String, Error> {
+    query.map_err(|e| dbg_err(&format!("GetModuleNameString at {base:#x}"), e))?;
+    let end = buffer.iter().position(|&b| b == 0).unwrap_or(buffer.len());
+    Ok(String::from_utf8_lossy(&buffer[..end]).into_owned())
+}
+
+/// Whether `name` is a vector register wider than the 128 bits of a
+/// `DEBUG_VALUE`. DbgEng gives such a register a 128-bit type all the same:
+/// reading `ymm3` then returns something else than its value, and writing it
+/// changes `xmm3` too. The halves `ymm3l` and `ymm3h` do fit.
+fn is_wider_than_a_value(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    match name.strip_prefix("ymm") {
+        Some(rest) => rest.parse::<u8>().is_ok(),
+        None => name
+            .strip_prefix("zmm")
+            .is_some_and(|rest| !rest.contains('/')),
+    }
+}
+
+/// The width of a `DEBUG_VALUE_*` type, if it has one that fits in 128 bits.
+fn value_bits(value_type: u32) -> Option<u32> {
+    Some(match value_type {
+        DEBUG_VALUE_INT8 => 8,
+        DEBUG_VALUE_INT16 => 16,
+        DEBUG_VALUE_INT32 | DEBUG_VALUE_FLOAT32 => 32,
+        DEBUG_VALUE_INT64 | DEBUG_VALUE_FLOAT64 | DEBUG_VALUE_VECTOR64 => 64,
+        DEBUG_VALUE_FLOAT80 => 80,
+        DEBUG_VALUE_FLOAT128 | DEBUG_VALUE_VECTOR128 => 128,
+        _ => return None,
+    })
 }
 
 fn default_register_names(arch: &str) -> Vec<String> {
@@ -934,4 +1086,33 @@ fn cstr(s: &str) -> Result<CString, Error> {
 
 fn dbg_err(op: &str, e: windows::core::Error) -> Error {
     Error::new(codes::TARGET, format!("DbgEng {op} failed: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::Foundation::E_FAIL;
+
+    fn failed<T>() -> windows::core::Result<T> {
+        Err(windows::core::Error::from(E_FAIL))
+    }
+
+    #[test]
+    fn a_processor_that_cannot_be_read_is_not_guessed() {
+        let error = identify(failed()).unwrap_err();
+        assert_eq!(error.code, codes::TARGET, "{}", error.message);
+    }
+
+    #[test]
+    fn a_processor_without_a_language_id_is_unsupported() {
+        // ARM32 (`IMAGE_FILE_MACHINE_ARMNT`).
+        let error = identify(Ok(0x01c4)).unwrap_err();
+        assert_eq!(error.code, codes::UNSUPPORTED, "{}", error.message);
+    }
+
+    #[test]
+    fn a_module_without_a_name_is_not_given_one() {
+        let error = module_name(failed(), &[0; 8], 0x1000).unwrap_err();
+        assert_eq!(error.code, codes::TARGET, "{}", error.message);
+    }
 }

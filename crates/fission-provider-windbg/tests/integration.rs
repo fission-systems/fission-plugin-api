@@ -457,6 +457,51 @@ fn a_write_with_an_unknown_flag_leaves_memory_unchanged() {
 }
 
 #[test]
+fn access_is_only_for_watchpoints() {
+    let (mut p, _) = attached_session();
+    for kind in ["software", "hardware"] {
+        let set = json!({"address": "0x1000", "kind": kind, "access": "w"});
+        let result = p.handle_request(&req(2, "debug.breakpoint.set", set));
+        match result.response.outcome {
+            Outcome::Err { error } => {
+                assert_eq!(error.code, codes::INVALID_PARAMS, "{kind}");
+                assert!(error.message.contains("access"), "{kind}: {error:?}");
+            }
+            other => panic!("{kind} accepted `access`: {other:?}"),
+        }
+    }
+    assert!(p.backend().bps.is_empty());
+}
+
+#[test]
+fn a_register_value_can_be_as_wide_as_a_vector_register() {
+    let (mut p, _) = attached_session();
+    let wide = "0x112233445566778899aabbccddeeff00";
+    let write = json!({"context": 0, "name": "xmm0", "value": wide});
+    ok(p.handle_request(&req(2, "debug.registers.write", write))
+        .response
+        .outcome);
+    assert_eq!(p.backend().regs["xmm0"], wide);
+    // Wider than any register, or not canonical lowercase hex.
+    for bad in [
+        "0x100000000000000000000000000000000",
+        "0x01",
+        "0xA",
+        "0x+1",
+        "12",
+    ] {
+        let write = json!({"context": 0, "name": "rax", "value": bad});
+        let result = p.handle_request(&req(3, "debug.registers.write", write));
+        assert_eq!(
+            error_code(result.response.outcome),
+            codes::INVALID_PARAMS,
+            "{bad}"
+        );
+    }
+    assert_eq!(p.backend().regs["rax"], "0x42");
+}
+
+#[test]
 fn step_rejects_a_non_boolean_over() {
     let (mut p, _) = attached_session();
     let step = json!({"context": 0, "over": "yes"});
