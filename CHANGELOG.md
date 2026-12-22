@@ -6,6 +6,11 @@ documented separately in [`docs/PROTOCOL.md`](docs/PROTOCOL.md).
 
 ## [Unreleased]
 
+### Added
+
+- `fission-provider-windbg`: out-of-process RFC 0001 `debug/1` provider
+  wrapping Windows DbgEng, with fail-closed unsupported stubs on other hosts.
+
 ## [0.1.0] - 2026-12-22
 
 ### Added

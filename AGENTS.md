@@ -6,6 +6,7 @@
 - 프로토콜: [`crates/fission-plugin-protocol/AGENTS.md`](crates/fission-plugin-protocol/AGENTS.md)
 - 네이티브 SDK: [`crates/fission-plugin-sdk/AGENTS.md`](crates/fission-plugin-sdk/AGENTS.md)
 - 참조 호스트: [`crates/fission-plugin-host/AGENTS.md`](crates/fission-plugin-host/AGENTS.md)
+- Windows 디버그 공급자: [`crates/fission-provider-windbg/AGENTS.md`](crates/fission-provider-windbg/AGENTS.md)
 
 ## 저장소 경계
 
