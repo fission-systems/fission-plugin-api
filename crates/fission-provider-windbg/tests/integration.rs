@@ -1,9 +1,11 @@
 //! RFC 0001 v1 `debug/1` conformance tests over a deterministic fake target.
 
-use fission_plugin_protocol::{codes, Outcome, Request, VERSION_V0, VERSION_V1};
+use fission_plugin_protocol::{
+    codes, Outcome, Request, DEFAULT_MAX_FRAME_BYTES, VERSION_V0, VERSION_V1,
+};
 use fission_provider_windbg::{
     AttachInfo, BreakpointInfo, BreakpointRequest, DebugContext, DebugProvider, DebugTargetBackend,
-    MemorySpace, ModuleEntry, RegisterValue, StopInfo,
+    MemorySpace, ModuleEntry, RegisterValue, StopInfo, DEBUG_METHODS,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -14,6 +16,8 @@ struct FakeTarget {
     regs: BTreeMap<String, String>,
     bps: BTreeMap<u64, BreakpointInfo>,
     next_bp: u64,
+    detach_calls: u32,
+    detach_fails: bool,
 }
 
 impl FakeTarget {
@@ -55,6 +59,13 @@ impl DebugTargetBackend for FakeTarget {
     }
 
     fn detach(&mut self) -> Result<(), fission_plugin_protocol::Error> {
+        self.detach_calls += 1;
+        if self.detach_fails {
+            return Err(fission_plugin_protocol::Error::new(
+                codes::TARGET,
+                "link lost",
+            ));
+        }
         Ok(())
     }
 
@@ -353,4 +364,172 @@ fn full_debug_v1_kernel_lifecycle_and_negative_controls() {
             .outcome,
         Outcome::Ok { .. }
     ));
+}
+
+fn ok(outcome: Outcome) -> Value {
+    match outcome {
+        Outcome::Ok { result } => result,
+        Outcome::Err { error } => panic!("expected a result, got {error:?}"),
+    }
+}
+
+fn error_code(outcome: Outcome) -> String {
+    match outcome {
+        Outcome::Err { error } => error.code,
+        Outcome::Ok { result } => panic!("expected an error, got {result}"),
+    }
+}
+
+/// A session past `hello`, and the `hello` result.
+fn session() -> (DebugProvider<FakeTarget>, Value) {
+    let mut p = DebugProvider::new(FakeTarget::new());
+    let hello = ok(p.handle_request(&hello_v1()).response.outcome);
+    (p, hello)
+}
+
+fn attached_session() -> (DebugProvider<FakeTarget>, Value) {
+    let (mut p, hello) = session();
+    let attach = req(1, "debug.attach", json!({"target": {"kind": "pid"}}));
+    ok(p.handle_request(&attach).response.outcome);
+    (p, hello)
+}
+
+#[test]
+fn hello_capabilities_list_every_method_name() {
+    let (_, hello) = session();
+    assert_eq!(hello["capabilities"], json!(DEBUG_METHODS));
+    assert_eq!(hello["capabilities"], hello["namespaces"][0]["methods"]);
+}
+
+#[test]
+fn hello_limits_are_what_the_provider_accepts_not_an_echo_of_the_peer() {
+    let mut p = DebugProvider::new(FakeTarget::new());
+    let mut hello = hello_v1();
+    hello.params["limits"]["max_frame_bytes"] = json!(4096);
+    let result = ok(p.handle_request(&hello).response.outcome);
+    assert_eq!(
+        result["limits"]["max_frame_bytes"],
+        json!(DEFAULT_MAX_FRAME_BYTES)
+    );
+}
+
+#[test]
+fn hello_rejects_zero_limits() {
+    for limit in ["max_frame_bytes", "max_in_flight"] {
+        let mut p = DebugProvider::new(FakeTarget::new());
+        let mut hello = hello_v1();
+        hello.params["limits"][limit] = json!(0);
+        let result = p.handle_request(&hello);
+        assert!(result.close_after_response, "{limit}");
+        assert_eq!(
+            error_code(result.response.outcome),
+            codes::INVALID_PARAMS,
+            "{limit}"
+        );
+    }
+}
+
+#[test]
+fn a_second_hello_is_bad_state() {
+    let (mut p, _) = session();
+    let again = p.handle_request(&hello_v1());
+    assert!(!again.close_after_response);
+    assert_eq!(error_code(again.response.outcome), codes::BAD_STATE);
+}
+
+#[test]
+fn every_method_rejects_an_unknown_parameter() {
+    let (mut p, _) = attached_session();
+    for method in DEBUG_METHODS.iter().chain(&["$/shutdown"]) {
+        let result = p.handle_request(&req(2, method, json!({"future_flag": true})));
+        match result.response.outcome {
+            Outcome::Err { error } => {
+                assert_eq!(error.code, codes::INVALID_PARAMS, "{method}");
+                assert!(error.message.contains("future_flag"), "{method}: {error:?}");
+            }
+            other => panic!("{method} accepted an unknown parameter: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_write_with_an_unknown_flag_leaves_memory_unchanged() {
+    let (mut p, _) = attached_session();
+    let write = json!({"address": "0x1000", "bytes": "00", "verify": true});
+    let result = p.handle_request(&req(2, "debug.memory.write", write));
+    assert_eq!(error_code(result.response.outcome), codes::INVALID_PARAMS);
+    assert_eq!(p.backend().memory[&(0, 0x1000)], 0x90);
+}
+
+#[test]
+fn step_rejects_a_non_boolean_over() {
+    let (mut p, _) = attached_session();
+    let step = json!({"context": 0, "over": "yes"});
+    let result = p.handle_request(&req(2, "debug.step", step));
+    assert_eq!(error_code(result.response.outcome), codes::INVALID_PARAMS);
+}
+
+#[test]
+fn a_max_read_response_fits_the_default_frame_cap() {
+    let (mut p, hello) = attached_session();
+    let max_read = hello["namespaces"][0]["features"]["max_read"]
+        .as_u64()
+        .unwrap();
+    let base = 0x10_0000;
+    p.backend_mut()
+        .write_memory(
+            base,
+            &vec![0xff; max_read as usize + 1],
+            MemorySpace::Virtual,
+            None,
+        )
+        .unwrap();
+
+    let mut read = |size: u64| {
+        let params = json!({"address": "0x100000", "size": size});
+        p.handle_request(&req(u64::MAX, "debug.memory.read", params))
+            .response
+    };
+    let largest = read(max_read);
+    let frame = serde_json::to_vec(&largest).unwrap();
+    assert!(
+        frame.len() <= DEFAULT_MAX_FRAME_BYTES as usize,
+        "a {max_read}-byte read needs a {}-byte frame",
+        frame.len()
+    );
+    assert_eq!(
+        ok(largest.outcome)["bytes"].as_str().unwrap().len(),
+        max_read as usize * 2
+    );
+    assert_eq!(
+        error_code(read(max_read + 1).outcome),
+        codes::RESOURCE_EXHAUSTED
+    );
+}
+
+#[test]
+fn shutdown_detaches_the_target_then_closes() {
+    let (mut p, _) = attached_session();
+    let result = p.handle_request(&req(2, "$/shutdown", json!({})));
+    assert_eq!(ok(result.response.outcome), json!({}));
+    assert!(result.close_after_response);
+    assert_eq!(p.backend().detach_calls, 1);
+}
+
+#[test]
+fn shutdown_without_a_target_does_not_touch_the_backend() {
+    let (mut p, _) = session();
+    let result = p.handle_request(&req(1, "$/shutdown", json!({})));
+    assert_eq!(ok(result.response.outcome), json!({}));
+    assert!(result.close_after_response);
+    assert_eq!(p.backend().detach_calls, 0);
+}
+
+#[test]
+fn shutdown_reports_a_failed_detach_and_keeps_the_session() {
+    let (mut p, _) = attached_session();
+    p.backend_mut().detach_fails = true;
+    let result = p.handle_request(&req(2, "$/shutdown", json!({})));
+    assert_eq!(error_code(result.response.outcome), codes::TARGET);
+    assert!(!result.close_after_response);
 }
