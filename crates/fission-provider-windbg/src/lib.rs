@@ -10,7 +10,7 @@
 use fission_plugin_protocol::{
     address, codes, negotiate_protocol, parse_address, Error, HelloParams, HelloV1Result, Limits,
     NamespaceInfo, Notification, Outcome, Peer, Request, Response, DEFAULT_MAX_FRAME_BYTES,
-    MAX_READ, VERSION_V1,
+    MAX_FRAME_BYTES_CEILING, VERSION_V1,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -43,6 +43,54 @@ pub const DEBUG_METHODS: &[&str] = &[
 ];
 
 pub const DEBUG_NOTIFICATIONS: &[&str] = &["debug.stopped"];
+
+/// Largest `debug.memory.read`, advertised as `features.max_read`. Bytes are
+/// hex on the wire, so a read takes twice its size in the response frame.
+pub const DEBUG_MAX_READ: usize = 64 * 1024;
+
+/// The parameters each method takes, or `None` for an unknown method.
+fn allowed_params(method: &str) -> Option<&'static [&'static str]> {
+    Some(match method {
+        "debug.attach" => &["target"],
+        "debug.detach"
+        | "debug.contexts.list"
+        | "debug.breakpoint.list"
+        | "debug.interrupt"
+        | "debug.modules.list"
+        | "$/shutdown" => &[],
+        "debug.registers.read" => &["context", "names"],
+        "debug.registers.write" => &["context", "name", "value"],
+        "debug.memory.read" => &["address", "size", "space", "context"],
+        "debug.memory.write" => &["address", "bytes", "space", "context"],
+        "debug.breakpoint.set" => &["address", "kind", "access", "size", "space"],
+        "debug.breakpoint.remove" => &["id"],
+        "debug.step" => &["context", "over"],
+        "debug.continue" => &["context"],
+        _ => return None,
+    })
+}
+
+/// A callee rejects unknown parameters (RFC 0001 §5.4): a flag it silently
+/// ignored would look like one it honoured.
+fn check_params(method: &str, params: &Value) -> Result<(), Error> {
+    let Some(allowed) = allowed_params(method) else {
+        return Ok(()); // The dispatcher answers `unsupported`.
+    };
+    match params {
+        Value::Null => Ok(()),
+        Value::Object(map) => match map.keys().find(|key| !allowed.contains(&key.as_str())) {
+            Some(unknown) => Err(Error::new(
+                codes::INVALID_PARAMS,
+                format!("unknown parameter `{unknown}` for `{method}`"),
+            )),
+            None => Ok(()),
+        },
+        _ => Err(Error::new(
+            codes::INVALID_PARAMS,
+            "params must be an object",
+        )),
+    }
+}
 
 /// Target memory address space (`virtual` default, `physical` optional).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -160,7 +208,7 @@ pub trait DebugTargetBackend {
     /// Advertised `debug/1` feature map included in `hello`.
     fn features(&self) -> BTreeMap<String, Value> {
         let mut features = BTreeMap::new();
-        features.insert("max_read".into(), json!(MAX_READ));
+        features.insert("max_read".into(), json!(DEBUG_MAX_READ));
         features.insert("partial_reads".into(), json!(false));
         features.insert("detach_keeps_stopped".into(), json!(false));
         features.insert("step_over".into(), json!(true));
@@ -185,10 +233,20 @@ pub struct DispatchResult {
     pub close_after_response: bool,
 }
 
+/// Output of handling one incoming line.
+#[derive(Debug, Clone, Default)]
+pub struct FrameResult {
+    /// Newline-terminated frames to write, in order.
+    pub frames: Vec<Vec<u8>>,
+    pub close: bool,
+}
+
 /// RFC 0001 v1 `debug/1` provider state machine and dispatcher.
 pub struct DebugProvider<B> {
     backend: B,
     state: SessionState,
+    /// The most the peer accepts in one frame, from its `hello`.
+    peer_max_frame_bytes: usize,
 }
 
 impl<B: DebugTargetBackend> DebugProvider<B> {
@@ -196,6 +254,7 @@ impl<B: DebugTargetBackend> DebugProvider<B> {
         Self {
             backend,
             state: SessionState::AwaitingHello,
+            peer_max_frame_bytes: MAX_FRAME_BYTES_CEILING as usize,
         }
     }
 
@@ -205,6 +264,75 @@ impl<B: DebugTargetBackend> DebugProvider<B> {
 
     pub fn backend_mut(&mut self) -> &mut B {
         &mut self.backend
+    }
+
+    /// Handle one line from the peer: a request, or a notification, which
+    /// never gets a response.
+    pub fn handle_frame(&mut self, line: &str) -> FrameResult {
+        if line.len() > DEFAULT_MAX_FRAME_BYTES as usize {
+            return self.reject_frame(Error::new(
+                codes::RESOURCE_EXHAUSTED,
+                "frame exceeds max_frame_bytes",
+            ));
+        }
+        if line.trim().is_empty() {
+            return FrameResult::default();
+        }
+        let malformed = |error: serde_json::Error| {
+            Error::new(codes::TRANSPORT, format!("malformed frame: {error}"))
+        };
+        let message: Value = match serde_json::from_str(line) {
+            Ok(message) => message,
+            Err(error) => return self.reject_frame(malformed(error)),
+        };
+        if message.get("method").is_some() && message.get("id").is_none() {
+            // `$/cancel` is best effort, and this synchronous provider has
+            // already answered every request it read. `$/log` and
+            // `$/progress` are informational. All are accepted and ignored.
+            let in_session = self.state != SessionState::AwaitingHello
+                && message.get("version").and_then(Value::as_u64) == Some(VERSION_V1.into());
+            if !in_session {
+                eprintln!("{PROVIDER_NAME}: notifications need an established v1 session");
+            }
+            return FrameResult {
+                frames: Vec::new(),
+                close: !in_session,
+            };
+        }
+        let request: Request = match serde_json::from_value(message) {
+            Ok(request) => request,
+            Err(error) => return self.reject_frame(malformed(error)),
+        };
+        let result = self.handle_request(&request);
+        let mut frames = vec![self.encode_response(&result.response)];
+        frames.extend(result.notifications.iter().map(encode_frame));
+        FrameResult {
+            frames,
+            close: result.close_after_response,
+        }
+    }
+
+    /// End the session over a frame that has no usable request id.
+    fn reject_frame(&self, error: Error) -> FrameResult {
+        FrameResult {
+            frames: vec![encode_frame(&self.err(0, error, true).response)],
+            close: true,
+        }
+    }
+
+    /// Encode a response, or `resource_exhausted` in its place when the peer
+    /// does not accept a frame that large.
+    fn encode_response(&self, response: &Response) -> Vec<u8> {
+        let frame = encode_frame(response);
+        let max = self.peer_max_frame_bytes;
+        if frame.len() - 1 <= max {
+            return frame;
+        }
+        let error = Error::new(
+            codes::RESOURCE_EXHAUSTED,
+            format!("response exceeds peer max_frame_bytes {max}"),
+        );
+        encode_frame(&self.err(response.id, error, false).response)
     }
 
     /// Handle one decoded request frame and return its response plus any
@@ -252,7 +380,16 @@ impl<B: DebugTargetBackend> DebugProvider<B> {
             };
         }
 
+        if req.method == "hello" {
+            let error = Error::new(codes::BAD_STATE, "hello already completed");
+            return self.err(req.id, error, false);
+        }
+        if let Err(error) = check_params(&req.method, &req.params) {
+            return self.err(req.id, error, false);
+        }
+
         let mut notifications = Vec::new();
+        let mut close_after_response = false;
         let outcome = match req.method.as_str() {
             "debug.attach" => self.handle_attach(&req.params),
             "debug.detach" => self.handle_detach(),
@@ -280,7 +417,11 @@ impl<B: DebugTargetBackend> DebugProvider<B> {
                     .list_modules()
                     .and_then(|v| serde_json::to_value(v).map_err(ser_err))
             }),
-            "$/cancel" => Ok(json!({})),
+            "$/shutdown" => {
+                let result = self.handle_shutdown();
+                close_after_response = result.is_ok();
+                result
+            }
             other => Err(Error::new(
                 codes::UNSUPPORTED,
                 format!("unknown debug/1 method `{other}`"),
@@ -302,14 +443,19 @@ impl<B: DebugTargetBackend> DebugProvider<B> {
         DispatchResult {
             response,
             notifications,
-            close_after_response: false,
+            close_after_response,
         }
     }
 
-    fn handle_hello(&self, params: &Value) -> Result<Value, Error> {
+    fn handle_hello(&mut self, params: &Value) -> Result<Value, Error> {
         let hello: HelloParams = serde_json::from_value(params.clone())
             .map_err(|e| Error::new(codes::INVALID_PARAMS, format!("invalid hello: {e}")))?;
+        if hello.limits.max_frame_bytes == 0 || hello.limits.max_in_flight == 0 {
+            return Err(Error::new(codes::INVALID_PARAMS, "limits must be positive"));
+        }
         let protocol = negotiate_protocol(&hello.protocol, VERSION_V1, VERSION_V1)?;
+        self.peer_max_frame_bytes = hello.limits.max_frame_bytes as usize;
+        let methods: Vec<String> = DEBUG_METHODS.iter().map(|s| (*s).to_string()).collect();
         let result = HelloV1Result {
             protocol,
             peer: Peer {
@@ -319,18 +465,15 @@ impl<B: DebugTargetBackend> DebugProvider<B> {
             namespaces: vec![NamespaceInfo {
                 name: DEBUG_NAMESPACE.into(),
                 version: DEBUG_NAMESPACE_VERSION,
-                methods: DEBUG_METHODS.iter().map(|s| (*s).to_string()).collect(),
+                methods: methods.clone(),
                 notifications: DEBUG_NOTIFICATIONS
                     .iter()
                     .map(|s| (*s).to_string())
                     .collect(),
                 features: self.backend.features(),
             }],
-            capabilities: vec!["debug/1".into()],
-            limits: Limits {
-                max_frame_bytes: hello.limits.max_frame_bytes.min(DEFAULT_MAX_FRAME_BYTES),
-                max_in_flight: 1,
-            },
+            capabilities: methods,
+            limits: Limits::default(),
         };
         serde_json::to_value(result).map_err(ser_err)
     }
@@ -362,6 +505,15 @@ impl<B: DebugTargetBackend> DebugProvider<B> {
         self.backend.detach()?;
         self.state = SessionState::Detached;
         Ok(json!({}))
+    }
+
+    /// Release the target before the session ends. A failed detach is reported
+    /// and keeps the session, so the caller knows the target is still held.
+    fn handle_shutdown(&mut self) -> Result<Value, Error> {
+        if self.state == SessionState::Detached {
+            return Ok(json!({}));
+        }
+        self.handle_detach()
     }
 
     fn handle_registers_read(&mut self, params: &Value) -> Result<Value, Error> {
@@ -405,10 +557,10 @@ impl<B: DebugTargetBackend> DebugProvider<B> {
         self.require_stopped()?;
         let addr = required_address(params, "address")?;
         let size = required_u64(params, "size")?;
-        if size as usize > MAX_READ {
+        if size > DEBUG_MAX_READ as u64 {
             return Err(Error::new(
                 codes::RESOURCE_EXHAUSTED,
-                format!("requested {size} bytes exceeds max_read ({MAX_READ})"),
+                format!("requested {size} bytes exceeds max_read ({DEBUG_MAX_READ})"),
             ));
         }
         let space = parse_space(params)?;
@@ -489,7 +641,16 @@ impl<B: DebugTargetBackend> DebugProvider<B> {
     fn handle_step(&mut self, params: &Value) -> Result<Value, Error> {
         self.require_stopped()?;
         let context = required_u64(params, "context")?;
-        let over = params.get("over").and_then(Value::as_bool).unwrap_or(false);
+        let over = match params.get("over") {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(over)) => *over,
+            Some(_) => {
+                return Err(Error::new(
+                    codes::INVALID_PARAMS,
+                    "`over` must be a boolean",
+                ));
+            }
+        };
         let stop = self.backend.step(context, over)?;
         if stop.reason == "exited" || stop.reason == "detached" {
             self.state = SessionState::Detached;
@@ -566,6 +727,12 @@ impl<B: DebugTargetBackend> DebugProvider<B> {
             close_after_response: close,
         }
     }
+}
+
+fn encode_frame(message: &impl Serialize) -> Vec<u8> {
+    let mut frame = serde_json::to_vec(message).expect("wire messages serialize to JSON");
+    frame.push(b'\n');
+    frame
 }
 
 /// Encode bytes as canonical lowercase hex (RFC 0001 §5.1).
