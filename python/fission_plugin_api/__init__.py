@@ -260,6 +260,41 @@ class Client:
     def xrefs_from(self, address):
         return self._page("xrefs.from", address)
 
+    def edit_begin(self, base_revision=None):
+        self.require("edit.begin")
+        params = {} if base_revision is None else {"base_revision": base_revision}
+        return self._request("edit.begin", params)
+
+    def edit_set_name(self, transaction, address, name):
+        self.require("edit.set_name")
+        return self._request("edit.set_name", {
+            "transaction": transaction, "address": hex(address), "name": name,
+        })
+
+    def edit_set_annotation(self, transaction, address, text):
+        self.require("edit.set_annotation")
+        return self._request("edit.set_annotation", {
+            "transaction": transaction, "address": hex(address), "text": text,
+        })
+
+    def edit_set_type(self, transaction, address, type_name):
+        self.require("edit.set_type")
+        return self._request("edit.set_type", {
+            "transaction": transaction, "address": hex(address), "type_name": type_name,
+        })
+
+    def edit_commit(self, transaction):
+        self.require("edit.commit")
+        return self._request("edit.commit", {"transaction": transaction})
+
+    def edit_rollback(self, transaction):
+        self.require("edit.rollback")
+        return self._request("edit.rollback", {"transaction": transaction})
+
+    def edit_snapshot(self):
+        self.require("edit.snapshot")
+        return self._request("edit.snapshot", {})
+
     def close(self):
         if self.process is None:
             return
