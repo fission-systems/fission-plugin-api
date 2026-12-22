@@ -3,11 +3,19 @@
 //! Wraps the official Windows debugging engine interfaces:
 //! - `IDebugClient`: `AttachKernel` (`kdnet`), `AttachProcess` (`pid`), `OpenDumpFile` (`dump`)
 //! - `IDebugControl`: `GetActualProcessorType`, `WaitForEvent`, `AddBreakpoint`/`RemoveBreakpoint`,
-//!   `SetExecutionStatus`, `SetInterrupt`
+//!   `SetExecutionStatus`, `SetInterrupt`, `GetLastEventInformation`
 //! - `IDebugDataSpaces`: `ReadVirtual`/`WriteVirtual`, `ReadPhysical`/`WritePhysical`
 //! - `IDebugRegisters`: `GetIndexByName`, `GetValue`, `SetValue`
 //! - `IDebugSymbols`: `GetNumberModules`, `GetModuleByIndex`, `GetModuleParameters`, `GetModuleNameString`
 //! - `IDebugSystemObjects`: `GetNumberThreads`, `GetThreadIdsByIndex`, `SetCurrentThreadId`
+//!
+//! The engine runs a target only inside `WaitForEvent`, and only on the thread
+//! that attached to it, so it gets a thread of its own ([`Engine`]) that waits
+//! until the target stops. [`DbgEngBackend`] is the handle to that thread.
+//!
+//! Waiting in short slices on one thread does not work. After a timeout the
+//! engine takes the target for stopped although it runs: `SetInterrupt` no
+//! longer breaks in, and the next wait crashes if a breakpoint is set.
 
 use crate::{
     AttachInfo, BreakpointInfo, BreakpointRequest, DebugContext, DebugTargetBackend, MemorySpace,
@@ -19,22 +27,39 @@ use std::collections::BTreeMap;
 use std::ffi::CString;
 use std::mem::ManuallyDrop;
 use std::os::raw::c_void;
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+use std::time::Duration;
 use windows::core::{Interface, PCSTR};
-use windows::Win32::Foundation::S_FALSE;
+use windows::Win32::Foundation::{
+    STATUS_BREAKPOINT, STATUS_SINGLE_STEP, STATUS_WX86_BREAKPOINT, STATUS_WX86_SINGLE_STEP, S_FALSE,
+};
 use windows::Win32::System::Diagnostics::Debug::Extensions::{
     DebugCreate, IDebugBreakpoint, IDebugClient, IDebugControl, IDebugDataSpaces, IDebugRegisters,
     IDebugSymbols2, IDebugSystemObjects, DEBUG_ATTACH_DEFAULT, DEBUG_ATTACH_KERNEL_CONNECTION,
     DEBUG_BREAKPOINT_CODE, DEBUG_BREAKPOINT_DATA, DEBUG_BREAKPOINT_ENABLED, DEBUG_BREAK_EXECUTE,
-    DEBUG_BREAK_READ, DEBUG_BREAK_WRITE, DEBUG_END_ACTIVE_DETACH, DEBUG_ENGOPT_INITIAL_BREAK,
-    DEBUG_INTERRUPT_ACTIVE, DEBUG_MODNAME_MODULE, DEBUG_MODULE_PARAMETERS, DEBUG_STATUS_GO,
-    DEBUG_STATUS_STEP_INTO, DEBUG_STATUS_STEP_OVER, DEBUG_VALUE, DEBUG_VALUE_INT32,
-    DEBUG_VALUE_INT64,
+    DEBUG_BREAK_READ, DEBUG_BREAK_WRITE, DEBUG_END_ACTIVE_DETACH, DEBUG_ENGOPT_FINAL_BREAK,
+    DEBUG_ENGOPT_INITIAL_BREAK, DEBUG_EVENT_BREAKPOINT, DEBUG_EVENT_EXCEPTION,
+    DEBUG_EVENT_EXIT_PROCESS, DEBUG_INTERRUPT_ACTIVE, DEBUG_LAST_EVENT_INFO_BREAKPOINT,
+    DEBUG_LAST_EVENT_INFO_EXCEPTION, DEBUG_LAST_EVENT_INFO_EXIT_PROCESS, DEBUG_MODNAME_MODULE,
+    DEBUG_MODULE_PARAMETERS, DEBUG_STATUS_GO, DEBUG_STATUS_STEP_INTO, DEBUG_STATUS_STEP_OVER,
+    DEBUG_VALUE, DEBUG_VALUE_INT32, DEBUG_VALUE_INT64,
 };
 
-const WAIT_TIMEOUT_MS: u32 = 30_000;
+/// How long `debug.attach` and `debug.step` wait for their stop.
+const WAIT_TIMEOUT: Duration = Duration::from_secs(30);
+/// `INFINITE` from `winbase.h`.
+const INFINITE: u32 = u32::MAX;
 const IMAGE_FILE_MACHINE_I386: u32 = 0x014c;
 const IMAGE_FILE_MACHINE_AMD64: u32 = 0x8664;
 const IMAGE_FILE_MACHINE_ARM64: u32 = 0xaa64;
+
+/// What `GetLastEventInformation` writes; the event type says which.
+#[repr(C)]
+union EventDetail {
+    breakpoint: DEBUG_LAST_EVENT_INFO_BREAKPOINT,
+    exception: DEBUG_LAST_EVENT_INFO_EXCEPTION,
+    exit: DEBUG_LAST_EVENT_INFO_EXIT_PROCESS,
+}
 
 struct DbgEngSession {
     client: IDebugClient,
@@ -65,8 +90,7 @@ impl DbgEngSession {
     }
 }
 
-/// Covers every other way out: an attach that fails halfway, and a peer that
-/// closes stdin while attached. Windows kills a process whose debugger exits.
+/// Covers an attach that fails halfway.
 impl Drop for DbgEngSession {
     fn drop(&mut self) {
         if let Err(error) = self.end() {
@@ -75,17 +99,266 @@ impl Drop for DbgEngSession {
     }
 }
 
-/// Live `DbgEng.dll` session backend (Windows only).
+/// The engine and its session. It never leaves the thread it was made on.
 #[derive(Default)]
-pub struct DbgEngBackend {
+struct Engine {
     session: Option<DbgEngSession>,
+}
+
+type Call = Box<dyn FnOnce(&mut Engine) + Send>;
+
+/// The control interface of the current session, for `SetInterrupt` only.
+struct Interrupter(*mut c_void);
+
+// SAFETY: SetInterrupt is the one method used through this pointer, and it
+// "can be called at any time and from any thread".
+unsafe impl Send for Interrupter {}
+
+/// Live `DbgEng.dll` session backend (Windows only).
+///
+/// While the target runs the engine thread is busy waiting for it, so only
+/// `poll_stop`, `interrupt` and `detach` may be called then.
+pub struct DbgEngBackend {
+    calls: Sender<Call>,
+    /// Set from a successful attach until the session is released.
+    interrupter: Option<Interrupter>,
+    /// Receives the stop of the target while it runs.
+    running: Option<Receiver<Result<StopInfo, Error>>>,
+    /// `interrupt` was called since the target last stopped.
+    interrupted: bool,
+    /// A requested break-in has not been seen. It outlives `interrupted` when
+    /// the target stops for another reason first.
+    break_in_pending: bool,
+}
+
+impl Default for DbgEngBackend {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl DbgEngBackend {
     pub fn new() -> Self {
-        Self::default()
+        let (calls, queue) = channel::<Call>();
+        std::thread::spawn(move || {
+            let mut engine = Engine::default();
+            for call in queue {
+                call(&mut engine);
+            }
+        });
+        Self {
+            calls,
+            interrupter: None,
+            running: None,
+            interrupted: false,
+            break_in_pending: false,
+        }
     }
 
+    /// Queue a call for the engine thread. Its result arrives later.
+    fn submit<T: Send + 'static>(
+        &self,
+        call: impl FnOnce(&mut Engine) -> Result<T, Error> + Send + 'static,
+    ) -> Receiver<Result<T, Error>> {
+        let (sender, result) = channel();
+        // Both sends fail only if the other side is gone, which the receiver
+        // of the result finds out.
+        let _ = self.calls.send(Box::new(move |engine| {
+            let _ = sender.send(call(engine));
+        }));
+        result
+    }
+
+    /// Make a call on the engine thread and wait for its result.
+    fn call<T: Send + 'static>(
+        &self,
+        call: impl FnOnce(&mut Engine) -> Result<T, Error> + Send + 'static,
+    ) -> Result<T, Error> {
+        if self.running.is_some() {
+            return Err(Error::new(codes::BAD_STATE, "the target is running"));
+        }
+        self.submit(call)
+            .recv()
+            .unwrap_or_else(|_| Err(engine_gone()))
+    }
+
+    /// Let the target run with `status`, and wait for its stop in the
+    /// background.
+    fn run(&mut self, context: Option<u64>, status: u32) -> Result<(), Error> {
+        self.call(move |engine| engine.set_running(context, status))?;
+        let stepping = context.is_some();
+        self.interrupted = false;
+        self.running = Some(self.submit(move |engine| engine.wait_for_stop(stepping)));
+        Ok(())
+    }
+
+    /// Release the target, which must not be running.
+    fn release(&mut self) -> Result<(), Error> {
+        self.call(Engine::detach)?;
+        self.interrupter = None;
+        self.break_in_pending = false;
+        Ok(())
+    }
+}
+
+/// Covers every way out without a `debug.detach`, such as a peer that closes
+/// stdin while the target runs. Windows kills a process whose debugger exits.
+impl Drop for DbgEngBackend {
+    fn drop(&mut self) {
+        if let Err(error) = self.detach() {
+            eprintln!("{PROVIDER_NAME}: {}", error.message);
+        }
+    }
+}
+
+impl DebugTargetBackend for DbgEngBackend {
+    fn attach(&mut self, target: &Value) -> Result<AttachInfo, Error> {
+        let target = target.clone();
+        let (info, interrupter) = self.call(move |engine| engine.attach(&target))?;
+        self.interrupter = Some(interrupter);
+        Ok(info)
+    }
+
+    fn detach(&mut self) -> Result<(), Error> {
+        if self.running.is_some() {
+            // The engine thread can do nothing else until the target stops.
+            self.interrupt()?;
+            if self.poll_stop(WAIT_TIMEOUT)?.is_none() {
+                return Err(still_running());
+            }
+        }
+        self.release()
+    }
+
+    fn list_contexts(&mut self) -> Result<Vec<DebugContext>, Error> {
+        self.call(|engine| Engine::query_contexts(engine.require()?))
+    }
+
+    fn read_registers(
+        &mut self,
+        context: u64,
+        names: Option<&[String]>,
+    ) -> Result<Vec<RegisterValue>, Error> {
+        let names = names.map(<[String]>::to_vec);
+        self.call(move |engine| engine.read_registers(context, names.as_deref()))
+    }
+
+    fn write_register(&mut self, context: u64, name: &str, value_hex: &str) -> Result<(), Error> {
+        let (name, value_hex) = (name.to_string(), value_hex.to_string());
+        self.call(move |engine| engine.write_register(context, &name, &value_hex))
+    }
+
+    fn read_memory(
+        &mut self,
+        address: u64,
+        size: usize,
+        space: MemorySpace,
+        _context: Option<u64>,
+    ) -> Result<Vec<u8>, Error> {
+        self.call(move |engine| engine.read_memory(address, size, space))
+    }
+
+    fn write_memory(
+        &mut self,
+        address: u64,
+        bytes: &[u8],
+        space: MemorySpace,
+        _context: Option<u64>,
+    ) -> Result<(), Error> {
+        let bytes = bytes.to_vec();
+        self.call(move |engine| engine.write_memory(address, &bytes, space))
+    }
+
+    fn set_breakpoint(&mut self, req: BreakpointRequest) -> Result<u64, Error> {
+        self.call(move |engine| engine.set_breakpoint(req))
+    }
+
+    fn remove_breakpoint(&mut self, id: u64) -> Result<(), Error> {
+        self.call(move |engine| engine.remove_breakpoint(id))
+    }
+
+    fn list_breakpoints(&mut self) -> Result<Vec<BreakpointInfo>, Error> {
+        self.call(|engine| engine.list_breakpoints())
+    }
+
+    fn step(&mut self, context: u64, over: bool) -> Result<StopInfo, Error> {
+        let status = if over {
+            DEBUG_STATUS_STEP_OVER
+        } else {
+            DEBUG_STATUS_STEP_INTO
+        };
+        self.run(Some(context), status)?;
+        self.poll_stop(WAIT_TIMEOUT)?.ok_or_else(still_running)
+    }
+
+    fn continue_exec(&mut self, _context: Option<u64>) -> Result<(), Error> {
+        self.run(None, DEBUG_STATUS_GO)
+    }
+
+    fn poll_stop(&mut self, timeout: Duration) -> Result<Option<StopInfo>, Error> {
+        let Some(stop) = &self.running else {
+            return Err(Error::new(codes::BAD_STATE, "the target is not running"));
+        };
+        let stop = match stop.recv_timeout(timeout) {
+            Err(RecvTimeoutError::Timeout) => return Ok(None),
+            Err(RecvTimeoutError::Disconnected) => Err(engine_gone()),
+            Ok(stop) => stop,
+        };
+        self.running = None;
+        let mut stop = stop?;
+        // A break-in is a breakpoint exception on a thread made for it.
+        let break_in = [STATUS_BREAKPOINT, STATUS_WX86_BREAKPOINT]
+            .iter()
+            .any(|code| stop.exception == Some(code.0 as u32));
+        if break_in && std::mem::take(&mut self.break_in_pending) {
+            stop.reason = "interrupt".into();
+            stop.exception = None;
+        }
+        if stop.reason == "exited" {
+            self.release()?;
+        }
+        Ok(Some(stop))
+    }
+
+    fn interrupt(&mut self) -> Result<(), Error> {
+        let Some(Interrupter(control)) = &self.interrupter else {
+            return Err(Error::new(
+                codes::BAD_STATE,
+                "DbgEng session is not attached",
+            ));
+        };
+        // Every request starts a break-in, and one stop answers only one.
+        if !self.interrupted {
+            // SAFETY: The session holds this interface until `release`, which
+            // also clears the pointer. SetInterrupt may be called from here.
+            let control = unsafe { IDebugControl::from_raw_borrowed(control) }
+                .expect("the control interface is not null");
+            // SAFETY: Takes a plain flag.
+            unsafe { control.SetInterrupt(DEBUG_INTERRUPT_ACTIVE) }
+                .map_err(|e| dbg_err("SetInterrupt", e))?;
+            self.interrupted = true;
+            self.break_in_pending = true;
+        }
+        Ok(())
+    }
+
+    fn list_modules(&mut self) -> Result<Vec<ModuleEntry>, Error> {
+        self.call(|engine| engine.list_modules())
+    }
+}
+
+fn still_running() -> Error {
+    Error::new(
+        codes::TIMEOUT,
+        format!("the target did not stop within {WAIT_TIMEOUT:?} and is still running"),
+    )
+}
+
+fn engine_gone() -> Error {
+    Error::new(codes::TARGET, "the DbgEng thread is gone")
+}
+
+impl Engine {
     fn require(&self) -> Result<&DbgEngSession, Error> {
         self.session
             .as_ref()
@@ -144,17 +417,9 @@ impl DbgEngBackend {
         }
     }
 
-    fn current_pc(session: &DbgEngSession) -> u64 {
-        // SAFETY: GetInstructionOffset reads the current thread/CPU IP into a u64.
-        unsafe { session.regs.GetInstructionOffset() }.unwrap_or(0)
-    }
-
-    fn current_context(session: &DbgEngSession) -> u64 {
-        // SAFETY: GetCurrentThreadId returns the logical DbgEng thread/CPU index.
-        u64::from(unsafe { session.sysobj.GetCurrentThreadId() }.unwrap_or(0))
-    }
-
-    fn wait_stop(session: &DbgEngSession, reason: &str) -> Result<StopInfo, Error> {
+    /// Let the target run, and return when it stops or `timeout_ms` passes.
+    /// After a timeout the session is good for nothing but its end.
+    fn wait(session: &DbgEngSession, timeout_ms: u32) -> Result<(), Error> {
         // A timeout is the success code S_FALSE, which the generated wrapper
         // turns into `Ok`, so read the HRESULT itself. GetExecutionStatus does
         // not help: it says BREAK after a timeout too.
@@ -164,25 +429,108 @@ impl DbgEngBackend {
             (Interface::vtable(&session.control).WaitForEvent)(
                 Interface::as_raw(&session.control),
                 0,
-                WAIT_TIMEOUT_MS,
+                timeout_ms,
             )
         };
         if result == S_FALSE {
-            return Err(Error::new(
-                codes::TIMEOUT,
-                format!("the target did not stop within {WAIT_TIMEOUT_MS} ms and is still running"),
-            ));
+            return Err(still_running());
         }
-        result.ok().map_err(|e| dbg_err("WaitForEvent", e))?;
+        result.ok().map_err(|e| dbg_err("WaitForEvent", e))
+    }
+
+    /// Choose how the target runs in the next wait, and `context` for a step.
+    fn set_running(&mut self, context: Option<u64>, status: u32) -> Result<(), Error> {
+        let session = self.require()?;
+        if let Some(context) = context {
+            // SAFETY: Switches the DbgEng logical thread/CPU context.
+            unsafe { session.sysobj.SetCurrentThreadId(context as u32) }
+                .map_err(|e| dbg_err("SetCurrentThreadId", e))?;
+        }
+        // SAFETY: Takes a plain status code.
+        unsafe { session.control.SetExecutionStatus(status) }
+            .map_err(|e| dbg_err("SetExecutionStatus", e))
+    }
+
+    fn wait_for_stop(&mut self, stepping: bool) -> Result<StopInfo, Error> {
+        let session = self.require()?;
+        Self::wait(session, INFINITE)?;
+        Self::describe_stop(session, stepping)
+    }
+
+    /// A stop of the current thread or CPU, which is the one the event is from.
+    fn stop_here(session: &DbgEngSession, reason: &str) -> Result<StopInfo, Error> {
+        // SAFETY: GetCurrentThreadId returns the logical DbgEng thread/CPU index.
+        let context = unsafe { session.sysobj.GetCurrentThreadId() }
+            .map_err(|e| dbg_err("GetCurrentThreadId", e))?;
+        // SAFETY: GetInstructionOffset reads the current thread/CPU IP into a u64.
+        let pc = unsafe { session.regs.GetInstructionOffset() }
+            .map_err(|e| dbg_err("GetInstructionOffset", e))?;
         Ok(StopInfo {
             reason: reason.into(),
-            context: Self::current_context(session),
-            pc: address(Self::current_pc(session)),
+            context: u64::from(context),
+            pc: address(pc),
             breakpoint: None,
             signal: None,
             exception: None,
             exit_code: None,
         })
+    }
+
+    fn describe_stop(session: &DbgEngSession, stepping: bool) -> Result<StopInfo, Error> {
+        let (mut event, mut process, mut thread) = (0, 0, 0);
+        let mut detail = EventDetail {
+            exception: DEBUG_LAST_EVENT_INFO_EXCEPTION::default(),
+        };
+        // SAFETY: Every pointer is valid for writes, and `detail` is passed
+        // with its own size.
+        unsafe {
+            session.control.GetLastEventInformation(
+                &mut event,
+                &mut process,
+                &mut thread,
+                Some((&raw mut detail).cast()),
+                std::mem::size_of::<EventDetail>() as u32,
+                None,
+                None,
+                None,
+            )
+        }
+        .map_err(|e| dbg_err("GetLastEventInformation", e))?;
+
+        match event {
+            DEBUG_EVENT_BREAKPOINT => {
+                // SAFETY: The engine filled in this field for this event, and
+                // every bit pattern is a valid u32.
+                let id = u64::from(unsafe { detail.breakpoint.Id });
+                let watch =
+                    matches!(session.breakpoints.get(&id), Some((_, b)) if b.kind == "watch");
+                Ok(StopInfo {
+                    breakpoint: Some(id),
+                    ..Self::stop_here(session, if watch { "watchpoint" } else { "breakpoint" })?
+                })
+            }
+            DEBUG_EVENT_EXCEPTION => {
+                // SAFETY: As above.
+                let code = unsafe { detail.exception.ExceptionRecord.ExceptionCode };
+                if stepping && matches!(code, STATUS_SINGLE_STEP | STATUS_WX86_SINGLE_STEP) {
+                    return Self::stop_here(session, "step");
+                }
+                Ok(StopInfo {
+                    exception: Some(code.0 as u32),
+                    ..Self::stop_here(session, "exception")?
+                })
+            }
+            DEBUG_EVENT_EXIT_PROCESS => Ok(StopInfo {
+                // SAFETY: As above.
+                exit_code: Some(unsafe { detail.exit.ExitCode }),
+                ..Self::stop_here(session, "exited")?
+            }),
+            _ if stepping => Self::stop_here(session, "step"),
+            other => Err(Error::new(
+                codes::TARGET,
+                format!("the target stopped for an unknown event (type {other:#x})"),
+            )),
+        }
     }
 
     fn query_contexts(session: &DbgEngSession) -> Result<Vec<DebugContext>, Error> {
@@ -210,10 +558,8 @@ impl DbgEngBackend {
             })
             .collect())
     }
-}
 
-impl DebugTargetBackend for DbgEngBackend {
-    fn attach(&mut self, target: &Value) -> Result<AttachInfo, Error> {
+    fn attach(&mut self, target: &Value) -> Result<(AttachInfo, Interrupter), Error> {
         let kind = target
             .get("kind")
             .and_then(Value::as_str)
@@ -247,11 +593,16 @@ impl DebugTargetBackend for DbgEngBackend {
                     Error::new(codes::INVALID_PARAMS, "pid target requires `target.pid`")
                 })?;
                 let session = Self::create_session(false)?;
-                // Without this option the engine attaches but never stops the
-                // process, so there is no stop to report.
-                // SAFETY: Sets a session flag; no pointers are involved.
-                unsafe { session.control.AddEngineOptions(DEBUG_ENGOPT_INITIAL_BREAK) }
-                    .map_err(|e| dbg_err("AddEngineOptions", e))?;
+                // Without these options the engine stops the process neither
+                // when it attaches nor when the process exits, so there would
+                // be no stop to report.
+                // SAFETY: Sets session flags; no pointers are involved.
+                unsafe {
+                    session
+                        .control
+                        .AddEngineOptions(DEBUG_ENGOPT_INITIAL_BREAK | DEBUG_ENGOPT_FINAL_BREAK)
+                }
+                .map_err(|e| dbg_err("AddEngineOptions", e))?;
                 // SAFETY: Attaches to the requested live Windows process ID.
                 unsafe {
                     session
@@ -282,17 +633,20 @@ impl DebugTargetBackend for DbgEngBackend {
             }
         };
 
-        let stop = Self::wait_stop(&session, "interrupt")?;
+        Self::wait(&session, WAIT_TIMEOUT.as_millis() as u32)?;
+        let stop = Self::stop_here(&session, "interrupt")?;
         let (arch, language_id) = Self::machine_identity(&session);
         let contexts = Self::query_contexts(&session)?;
+        let interrupter = Interrupter(Interface::as_raw(&session.control));
         self.session = Some(session);
 
-        Ok(AttachInfo {
+        let info = AttachInfo {
             arch,
             language_id,
             contexts,
             stop,
-        })
+        };
+        Ok((info, interrupter))
     }
 
     fn detach(&mut self) -> Result<(), Error> {
@@ -301,10 +655,6 @@ impl DebugTargetBackend for DbgEngBackend {
         }
         self.session = None;
         Ok(())
-    }
-
-    fn list_contexts(&mut self) -> Result<Vec<DebugContext>, Error> {
-        Self::query_contexts(self.require()?)
     }
 
     fn read_registers(
@@ -370,7 +720,6 @@ impl DebugTargetBackend for DbgEngBackend {
         offset: u64,
         size: usize,
         space: MemorySpace,
-        _context: Option<u64>,
     ) -> Result<Vec<u8>, Error> {
         let session = self.require()?;
         let mut buf = vec![0u8; size];
@@ -397,13 +746,7 @@ impl DebugTargetBackend for DbgEngBackend {
         Ok(buf)
     }
 
-    fn write_memory(
-        &mut self,
-        offset: u64,
-        bytes: &[u8],
-        space: MemorySpace,
-        _context: Option<u64>,
-    ) -> Result<(), Error> {
+    fn write_memory(&mut self, offset: u64, bytes: &[u8], space: MemorySpace) -> Result<(), Error> {
         let session = self.require()?;
         let mut written = 0u32;
         // SAFETY: `bytes` provides `bytes.len()` readable bytes and `written` is a valid out-pointer.
@@ -501,43 +844,6 @@ impl DebugTargetBackend for DbgEngBackend {
             .values()
             .map(|(_, info)| info.clone())
             .collect())
-    }
-
-    fn step(&mut self, context: u64, over: bool) -> Result<StopInfo, Error> {
-        let session = self.require()?;
-        // SAFETY: Selects the context and requests a single step into/over.
-        unsafe {
-            session
-                .sysobj
-                .SetCurrentThreadId(context as u32)
-                .map_err(|e| dbg_err("SetCurrentThreadId", e))?;
-            session
-                .control
-                .SetExecutionStatus(if over {
-                    DEBUG_STATUS_STEP_OVER
-                } else {
-                    DEBUG_STATUS_STEP_INTO
-                })
-                .map_err(|e| dbg_err("SetExecutionStatus", e))?;
-        }
-        Self::wait_stop(session, "step")
-    }
-
-    fn continue_exec(&mut self, _context: Option<u64>) -> Result<Option<StopInfo>, Error> {
-        let session = self.require()?;
-        // SAFETY: Resumes target execution.
-        unsafe { session.control.SetExecutionStatus(DEBUG_STATUS_GO) }
-            .map_err(|e| dbg_err("SetExecutionStatus(GO)", e))?;
-        let stop = Self::wait_stop(session, "breakpoint")?;
-        Ok(Some(stop))
-    }
-
-    fn interrupt(&mut self) -> Result<Option<StopInfo>, Error> {
-        let session = self.require()?;
-        // SAFETY: Requests an active break-in interrupt on the target.
-        unsafe { session.control.SetInterrupt(DEBUG_INTERRUPT_ACTIVE) }
-            .map_err(|e| dbg_err("SetInterrupt", e))?;
-        Ok(Some(Self::wait_stop(session, "interrupt")?))
     }
 
     fn list_modules(&mut self) -> Result<Vec<ModuleEntry>, Error> {

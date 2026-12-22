@@ -15,6 +15,9 @@ use fission_plugin_protocol::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+use std::io::{self, Write};
+use std::sync::mpsc::{Receiver, TryRecvError};
+use std::time::Duration;
 
 #[cfg(target_os = "windows")]
 pub mod dbgeng;
@@ -47,6 +50,9 @@ pub const DEBUG_NOTIFICATIONS: &[&str] = &["debug.stopped"];
 /// Largest `debug.memory.read`, advertised as `features.max_read`. Bytes are
 /// hex on the wire, so a read takes twice its size in the response frame.
 pub const DEBUG_MAX_READ: usize = 64 * 1024;
+
+/// How long [`serve`] lets a running target keep a request waiting.
+const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 /// The parameters each method takes, or `None` for an unknown method.
 fn allowed_params(method: &str) -> Option<&'static [&'static str]> {
@@ -200,9 +206,17 @@ pub trait DebugTargetBackend {
     fn set_breakpoint(&mut self, req: BreakpointRequest) -> Result<u64, Error>;
     fn remove_breakpoint(&mut self, id: u64) -> Result<(), Error>;
     fn list_breakpoints(&mut self) -> Result<Vec<BreakpointInfo>, Error>;
+    /// Step and wait for the stop. A `timeout` error means that the target
+    /// still runs, and that `poll_stop` will report the stop.
     fn step(&mut self, context: u64, over: bool) -> Result<StopInfo, Error>;
-    fn continue_exec(&mut self, context: Option<u64>) -> Result<Option<StopInfo>, Error>;
-    fn interrupt(&mut self) -> Result<Option<StopInfo>, Error>;
+    /// Let the target run, without waiting for it to stop.
+    fn continue_exec(&mut self, context: Option<u64>) -> Result<(), Error>;
+    /// Wait up to `timeout` for the running target to stop. `None` means that
+    /// it still runs; an error, that it is lost. After a stop with reason
+    /// `exited` or `detached` the backend must be ready for another `attach`.
+    fn poll_stop(&mut self, timeout: Duration) -> Result<Option<StopInfo>, Error>;
+    /// Ask the running target to stop. `poll_stop` reports the stop.
+    fn interrupt(&mut self) -> Result<(), Error>;
     fn list_modules(&mut self) -> Result<Vec<ModuleEntry>, Error>;
 
     /// Advertised `debug/1` feature map included in `hello`.
@@ -229,12 +243,11 @@ enum SessionState {
 #[derive(Debug, Clone)]
 pub struct DispatchResult {
     pub response: Response,
-    pub notifications: Vec<Notification>,
     pub close_after_response: bool,
 }
 
-/// Output of handling one incoming line.
-#[derive(Debug, Clone, Default)]
+/// What to send after an incoming line or a [`DebugProvider::poll`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FrameResult {
     /// Newline-terminated frames to write, in order.
     pub frames: Vec<Vec<u8>>,
@@ -304,11 +317,46 @@ impl<B: DebugTargetBackend> DebugProvider<B> {
             Err(error) => return self.reject_frame(malformed(error)),
         };
         let result = self.handle_request(&request);
-        let mut frames = vec![self.encode_response(&result.response)];
-        frames.extend(result.notifications.iter().map(encode_frame));
         FrameResult {
-            frames,
+            frames: vec![self.encode_response(&result.response)],
             close: result.close_after_response,
+        }
+    }
+
+    /// Whether the target runs, so that [`poll`](Self::poll) has a stop to
+    /// wait for.
+    pub fn is_running(&self) -> bool {
+        self.state == SessionState::Running
+    }
+
+    /// Wait up to `timeout` for a running target to stop, and announce the
+    /// stop as `debug.stopped`. Does nothing unless the target runs.
+    pub fn poll(&mut self, timeout: Duration) -> FrameResult {
+        if !self.is_running() {
+            return FrameResult::default();
+        }
+        match self.backend.poll_stop(timeout) {
+            Ok(None) => FrameResult::default(),
+            Ok(Some(stop)) => {
+                self.state = state_after(&stop);
+                FrameResult {
+                    frames: vec![encode_frame(&Notification {
+                        version: VERSION_V1,
+                        method: "debug.stopped".into(),
+                        params: serde_json::to_value(stop).expect("a stop serializes to JSON"),
+                    })],
+                    close: false,
+                }
+            }
+            // No request is waiting for an answer, and any `debug.stopped`
+            // would be invented. Only the end of the session says "no stop".
+            Err(error) => {
+                eprintln!("{PROVIDER_NAME}: lost the target: {}", error.message);
+                FrameResult {
+                    frames: Vec::new(),
+                    close: true,
+                }
+            }
         }
     }
 
@@ -335,8 +383,8 @@ impl<B: DebugTargetBackend> DebugProvider<B> {
         encode_frame(&self.err(response.id, error, false).response)
     }
 
-    /// Handle one decoded request frame and return its response plus any
-    /// follow-up notifications (`debug.stopped`).
+    /// Handle one decoded request frame. A stop that follows it comes from
+    /// [`poll`](Self::poll).
     pub fn handle_request(&mut self, req: &Request) -> DispatchResult {
         if req.version != VERSION_V1 {
             return self.err(
@@ -372,7 +420,6 @@ impl<B: DebugTargetBackend> DebugProvider<B> {
                             id: req.id,
                             outcome: Outcome::Ok { result },
                         },
-                        notifications: Vec::new(),
                         close_after_response: false,
                     }
                 }
@@ -388,7 +435,6 @@ impl<B: DebugTargetBackend> DebugProvider<B> {
             return self.err(req.id, error, false);
         }
 
-        let mut notifications = Vec::new();
         let mut close_after_response = false;
         let outcome = match req.method.as_str() {
             "debug.attach" => self.handle_attach(&req.params),
@@ -404,14 +450,14 @@ impl<B: DebugTargetBackend> DebugProvider<B> {
             "debug.memory.write" => self.handle_memory_write(&req.params),
             "debug.breakpoint.set" => self.handle_bp_set(&req.params),
             "debug.breakpoint.remove" => self.handle_bp_remove(&req.params),
-            "debug.breakpoint.list" => self.require_attached().and_then(|()| {
+            "debug.breakpoint.list" => self.require_stopped().and_then(|()| {
                 self.backend
                     .list_breakpoints()
                     .and_then(|v| serde_json::to_value(v).map_err(ser_err))
             }),
             "debug.step" => self.handle_step(&req.params),
-            "debug.continue" => self.handle_continue(&req.params, &mut notifications),
-            "debug.interrupt" => self.handle_interrupt(&mut notifications),
+            "debug.continue" => self.handle_continue(&req.params),
+            "debug.interrupt" => self.handle_interrupt(),
             "debug.modules.list" => self.require_stopped().and_then(|()| {
                 self.backend
                     .list_modules()
@@ -442,7 +488,6 @@ impl<B: DebugTargetBackend> DebugProvider<B> {
         };
         DispatchResult {
             response,
-            notifications,
             close_after_response,
         }
     }
@@ -596,7 +641,7 @@ impl<B: DebugTargetBackend> DebugProvider<B> {
     }
 
     fn handle_bp_set(&mut self, params: &Value) -> Result<Value, Error> {
-        self.require_attached()?;
+        self.require_stopped()?;
         let addr = required_address(params, "address")?;
         let kind = required_str(params, "kind")?.to_string();
         if !matches!(kind.as_str(), "software" | "hardware" | "watch") {
@@ -632,7 +677,7 @@ impl<B: DebugTargetBackend> DebugProvider<B> {
     }
 
     fn handle_bp_remove(&mut self, params: &Value) -> Result<Value, Error> {
-        self.require_attached()?;
+        self.require_stopped()?;
         let id = required_u64(params, "id")?;
         self.backend.remove_breakpoint(id)?;
         Ok(json!({}))
@@ -651,48 +696,29 @@ impl<B: DebugTargetBackend> DebugProvider<B> {
                 ));
             }
         };
-        let stop = self.backend.step(context, over)?;
-        if stop.reason == "exited" || stop.reason == "detached" {
-            self.state = SessionState::Detached;
-        } else {
-            self.state = SessionState::Stopped;
-        }
+        let stop = self.backend.step(context, over).inspect_err(|error| {
+            if error.code == codes::TIMEOUT {
+                self.state = SessionState::Running;
+            }
+        })?;
+        self.state = state_after(&stop);
         serde_json::to_value(stop).map_err(ser_err)
     }
 
-    fn handle_continue(
-        &mut self,
-        params: &Value,
-        notifications: &mut Vec<Notification>,
-    ) -> Result<Value, Error> {
+    fn handle_continue(&mut self, params: &Value) -> Result<Value, Error> {
         self.require_stopped()?;
         let context = optional_u64(params, "context")?;
+        self.backend.continue_exec(context)?;
         self.state = SessionState::Running;
-        if let Some(stop) = self.backend.continue_exec(context)? {
-            self.state = if matches!(stop.reason.as_str(), "exited" | "detached") {
-                SessionState::Detached
-            } else {
-                SessionState::Stopped
-            };
-            notifications.push(Notification {
-                version: VERSION_V1,
-                method: "debug.stopped".into(),
-                params: serde_json::to_value(stop).map_err(ser_err)?,
-            });
-        }
         Ok(json!({}))
     }
 
-    fn handle_interrupt(&mut self, notifications: &mut Vec<Notification>) -> Result<Value, Error> {
+    fn handle_interrupt(&mut self) -> Result<Value, Error> {
         self.require_attached()?;
-        if let Some(stop) = self.backend.interrupt()? {
-            self.state = SessionState::Stopped;
-            notifications.push(Notification {
-                version: VERSION_V1,
-                method: "debug.stopped".into(),
-                params: serde_json::to_value(stop).map_err(ser_err)?,
-            });
+        if !self.is_running() {
+            return Err(Error::new(codes::BAD_STATE, "the target is not running"));
         }
+        self.backend.interrupt()?;
         Ok(json!({}))
     }
 
@@ -723,9 +749,54 @@ impl<B: DebugTargetBackend> DebugProvider<B> {
                 id,
                 outcome: Outcome::Err { error },
             },
-            notifications: Vec::new(),
             close_after_response: close,
         }
+    }
+}
+
+/// Serve one session: answer `lines` in order, and announce the stops of a
+/// running target in between. Returns when the session or `lines` ends.
+pub fn serve<B: DebugTargetBackend>(
+    provider: &mut DebugProvider<B>,
+    lines: &Receiver<String>,
+    out: &mut impl Write,
+) -> io::Result<()> {
+    loop {
+        let result = provider.poll(POLL_INTERVAL);
+        if !send(&result, out)? {
+            return Ok(());
+        }
+        let line = if provider.is_running() {
+            match lines.try_recv() {
+                Ok(line) => line,
+                Err(TryRecvError::Empty) => continue,
+                Err(TryRecvError::Disconnected) => return Ok(()),
+            }
+        } else {
+            match lines.recv() {
+                Ok(line) => line,
+                Err(_) => return Ok(()),
+            }
+        };
+        if !send(&provider.handle_frame(&line), out)? {
+            return Ok(());
+        }
+    }
+}
+
+/// Write the frames, and say whether the session goes on.
+fn send(result: &FrameResult, out: &mut impl Write) -> io::Result<bool> {
+    for frame in &result.frames {
+        out.write_all(frame)?;
+        out.flush()?;
+    }
+    Ok(!result.close)
+}
+
+fn state_after(stop: &StopInfo) -> SessionState {
+    match stop.reason.as_str() {
+        "exited" | "detached" => SessionState::Detached,
+        _ => SessionState::Stopped,
     }
 }
 

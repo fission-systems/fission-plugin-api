@@ -1,7 +1,8 @@
 //! Stdio JSON-lines entrypoint for `fission-provider-windbg` (RFC 0001 v1).
 
-use fission_provider_windbg::DebugProvider;
-use std::io::{self, BufRead, Write};
+use fission_provider_windbg::{serve, DebugProvider};
+use std::io;
+use std::sync::mpsc::sync_channel;
 
 fn main() {
     #[cfg(target_os = "windows")]
@@ -9,23 +10,19 @@ fn main() {
     #[cfg(not(target_os = "windows"))]
     let backend = fission_provider_windbg::stub::UnsupportedBackend;
 
-    let mut provider = DebugProvider::new(backend);
-    let stdin = io::stdin();
-    let stdout = io::stdout();
-    let mut out = stdout.lock();
-
-    for line in stdin.lock().lines() {
-        let Ok(line) = line else {
-            break;
-        };
-        let result = provider.handle_frame(&line);
-        for frame in &result.frames {
-            if out.write_all(frame).and_then(|()| out.flush()).is_err() {
-                return;
+    // Reading blocks, and DbgEng must be used from one thread only, so the
+    // reader gets its own.
+    let (sender, lines) = sync_channel(1);
+    std::thread::spawn(move || {
+        for line in io::stdin().lines().map_while(Result::ok) {
+            if sender.send(line).is_err() {
+                break;
             }
         }
-        if result.close {
-            break;
-        }
-    }
+    });
+
+    let mut provider = DebugProvider::new(backend);
+    // A failed write means that the peer is gone. Either way the session is
+    // over, and dropping the provider releases the target.
+    let _ = serve(&mut provider, &lines, &mut io::stdout().lock());
 }
