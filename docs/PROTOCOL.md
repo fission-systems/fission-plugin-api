@@ -158,6 +158,7 @@ Response:
   `disasm.range`, `decompile.function`, `xrefs.to`, `xrefs.from`.
 - `$` is reserved for protocol methods; unprefixed names belong to the
   standard namespaces; `x-<vendor>.` is for private experiments.
+- Namespace contracts: [`debug/1`](namespaces/debug.md) (live targets).
 
 ### Paging large list results
 
