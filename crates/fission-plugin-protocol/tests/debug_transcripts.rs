@@ -107,6 +107,40 @@ fn every_transcript_turn_matches_the_types() {
 }
 
 #[test]
+fn an_event_holds_a_pulling_target_until_it_is_continued() {
+    let mut held = false;
+    for (at, turn) in turns() {
+        if !at.starts_with("native.jsonl") {
+            continue;
+        }
+        let result = &turn["expect"]["result"];
+        match turn["send"]["method"].as_str().unwrap_or_default() {
+            "debug.continue" | "debug.terminate" | "debug.detach" => held = false,
+            "debug.step" if result["running"] == true => held = false,
+            "debug.events.poll" => {
+                assert!(!held, "{at}: a held target has no further event");
+                let event = &result["event"];
+                let over = ["exited", "detached"].map(Value::from);
+                held = !event.is_null() && !over.contains(&event["stop"]["reason"]);
+            }
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn the_built_in_transcript_answers_with_the_hosts_version() {
+    let (at, hello) = turns()
+        .into_iter()
+        .find(|(at, _)| at == "native.jsonl:1")
+        .unwrap();
+    assert_eq!(
+        hello["expect"]["result"]["peer"]["version"], hello["send"]["params"]["peer"]["version"],
+        "{at}"
+    );
+}
+
+#[test]
 fn every_method_has_a_successful_transcript_turn() {
     let answered: BTreeSet<String> = turns()
         .iter()

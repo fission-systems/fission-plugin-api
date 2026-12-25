@@ -59,6 +59,13 @@ class DebugSchema(unittest.TestCase):
                 checked += 1
         self.assertGreater(checked, 0, "no transcript turns found")
 
+    def test_only_a_stop_that_ends_the_session_may_omit_where_it_is(self):
+        self.assertEqual(self.check("Stop", {"reason": "exited", "exit_code": 0}), [])
+        self.assertEqual(self.check("Stop", {"reason": "detached"}), [])
+        self.assertNotEqual(self.check("Stop", {"reason": "step"}), [])
+        self.assertNotEqual(self.check("Stop", {"reason": "step", "context": 1}), [])
+        self.assertNotEqual(self.check("Stop", {"reason": "nap", "context": 1, "pc": "0x1"}), [])
+
     def test_the_schema_rejects_a_bad_address(self):
         self.assertEqual(self.check("Address", "0xab"), [])
         for spelling in ["0X10", "10", "0xAB", "0x01", "0x10\n"]:

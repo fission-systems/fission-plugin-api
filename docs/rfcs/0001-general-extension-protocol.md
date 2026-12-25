@@ -476,8 +476,10 @@ a provider advertises when it behaves differently from the draft above:
 |---|---|
 | `step_out` | `debug.step` takes `out`. |
 | `async_step` | `debug.step` may answer that the target is running; the stop arrives as after `debug.continue`. |
-| `pull_events` | Nothing is pushed. The provider waits for the target only inside `debug.events.poll`. |
-| `running_access` | Register and memory requests on a running target answer what the backend answers, not `bad_state`. | How the provider talks to
+| `pull_events` | Nothing is pushed. The provider waits for the target only inside `debug.events.poll`, and `debug.attach` may leave the target running, without a `stop`. |
+| `running_access` | Register and memory requests on a running target answer what the backend answers, not `bad_state`. |
+
+How the provider talks to
 the target (gdb RSP packets `Z0`, `c`, `s`, `g`, `m`; KDNET; a probe's
 API) is the provider's business.
 

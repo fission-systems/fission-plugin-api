@@ -1,7 +1,7 @@
 //! The behaviour of the `debug/1` types that a peer relies on.
 
 use fission_plugin_protocol::debug::{
-    ContextId, Event, ModuleReport, StepParams, StepResult, Stop, METHODS,
+    AttachResult, Breakpoint, ContextId, Event, ModuleReport, StepParams, StepResult, Stop, METHODS,
 };
 use serde_json::{json, Value};
 
@@ -56,6 +56,30 @@ fn a_module_report_keeps_its_nulls() {
     });
     let report: ModuleReport = serde_json::from_value(wire.clone()).unwrap();
     assert_eq!(serde_json::to_value(report).unwrap(), wire);
+}
+
+#[test]
+fn an_attach_that_leaves_the_target_running_has_no_stop() {
+    let wire = json!({"arch": "x86_64", "language_id": "x86:LE:64:default", "contexts": []});
+    let attach: AttachResult = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(serde_json::to_value(attach).unwrap(), wire);
+}
+
+#[test]
+fn an_exit_stop_needs_no_context_or_pc() {
+    let wire = json!({"reason": "exited", "exit_code": 3});
+    let stop: Stop = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(serde_json::to_value(stop).unwrap(), wire);
+}
+
+#[test]
+fn a_listed_breakpoint_keeps_its_hits_and_temporary_mark() {
+    let wire = json!({
+        "id": 1, "address": "0x401000", "kind": "software", "enabled": true,
+        "hits": 2, "temporary": true
+    });
+    let breakpoint: Breakpoint = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(serde_json::to_value(breakpoint).unwrap(), wire);
 }
 
 #[test]

@@ -10,7 +10,7 @@
 //!
 //! let wire = r#"{"reason":"step","context":"cpu:0","pc":"0x401000"}"#;
 //! let stop: Stop = serde_json::from_str(wire).unwrap();
-//! assert_eq!(stop.context, ContextId::Name("cpu:0".into()));
+//! assert_eq!(stop.context, Some(ContextId::Name("cpu:0".into())));
 //! assert_eq!(serde_json::to_string(&stop).unwrap(), wire);
 //! ```
 use serde::{Deserialize, Serialize};
@@ -94,8 +94,11 @@ pub struct Stop {
     /// `breakpoint`, `watchpoint`, `step`, `interrupt`, `signal`,
     /// `exception`, `exited` or `detached`.
     pub reason: String,
-    pub context: ContextId,
-    pub pc: String,
+    /// Absent only with `exited` or `detached`, like `pc`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<ContextId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pc: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub breakpoint: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -172,7 +175,10 @@ pub struct AttachResult {
     pub arch: String,
     pub language_id: String,
     pub contexts: Vec<Context>,
-    pub stop: Stop,
+    /// Absent when the attach leaves the target running, which only a
+    /// provider with `features.pull_events` does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop: Option<Stop>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -383,6 +389,12 @@ pub struct Breakpoint {
     /// A string, not [`BreakpointKind`]: a newer provider may add a kind.
     pub kind: String,
     pub enabled: bool,
+    /// How many times the target stopped here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hits: Option<u64>,
+    /// The provider removes it by itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temporary: Option<bool>,
 }
 
 pub type BreakpointListResult = Vec<Breakpoint>;
