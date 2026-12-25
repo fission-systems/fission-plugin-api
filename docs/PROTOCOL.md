@@ -254,10 +254,15 @@ normalizes it in `Error::normalized`.
 ## Conformance
 
 Wire transcripts live under `tests/transcripts/<namespace>/*.jsonl`. Each
-line is one turn: `send` is the exact JSON message; `expect` (omitted for
-notifications) is compared recursively, with extra response fields ignored and
-an illustrative field marked `"$ignore"`. `tests/transcript_runner.py` replays
-them against the fixture host. `tests/test_protocol_v1.py` adds negative
+line is one turn: `send` is the exact JSON message; `expect` (omitted for a
+notification the caller sends) is compared recursively, with extra response
+fields ignored and an illustrative field marked `"$ignore"`. A line with only
+`expect` is a notification the provider sends. `tests/transcript_runner.py`
+replays the `analysis` transcripts against the fixture host. The `debug`
+transcripts show a provider's side of a session; no host here serves `debug/1`,
+so they are checked against the types in `fission_plugin_protocol::debug` and
+against [`schemas/debug/1`](../schemas/debug/1/debug.schema.json).
+`tests/test_protocol_v1.py` adds negative
 controls for a non-`hello` first request, an unknown parameter, an oversized
 frame, a protocol-range mismatch and a v0-only peer fallback. Provider
 manifests, permissions and confinement are specified in RFC 0001 section 6

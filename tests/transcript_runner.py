@@ -78,12 +78,13 @@ def replay(path, host=HOST, fixture=FIXTURE):
         raise AssertionError(f"{path}: host exited with {process.returncode}")
 
 
-def all_transcripts():
-    return sorted(TRANSCRIPTS.rglob("*.jsonl"))
+def analysis_transcripts():
+    """The transcripts the reference host serves; it has no `debug/1`."""
+    return sorted((TRANSCRIPTS / "analysis").glob("*.jsonl"))
 
 
 if __name__ == "__main__":
-    files = all_transcripts()
+    files = analysis_transcripts()
     for transcript in files:
         replay(transcript)
         print(f"ok {transcript.relative_to(TRANSCRIPTS)}")

@@ -5,13 +5,18 @@ KD link, or a bare-metal target behind a probe. This document is the contract.
 [RFC 0001](../rfcs/0001-general-extension-protocol.md) gives the background,
 the framing and the lifecycle rules.
 
+The same shapes are given as Rust types (`fission_plugin_protocol::debug`), as
+a JSON Schema ([`schemas/debug/1`](../../schemas/debug/1/debug.schema.json)) and
+as transcripts ([`tests/transcripts/debug`](../../tests/transcripts/debug)).
+
 ## Conventions
 
 - A provider lists the methods it serves in `hello`. Every method is optional;
   a caller does not call one that is not listed.
 - A callee rejects an unknown parameter with `invalid_params`. A caller sends
   an optional parameter marked *(feature)* only when the provider advertises
-  that feature. A caller ignores unknown result fields.
+  that feature, and a callee that does not advertise it rejects it in the same
+  way. A caller ignores unknown result fields.
 - An **address** is canonical lowercase hex with `0x`: `"0x401000"`. **Bytes**
   are lowercase hex without `0x`: `"4889e5"`. A **register value** is written
   like an address.
@@ -28,7 +33,8 @@ stop is reported.
 - A method that needs a target answers `bad_state` when there is none.
 - `debug.step`, `debug.registers.*` and `debug.memory.*` answer `bad_state`
   while the target runs, unless `features.running_access` lets the backend
-  decide.
+  decide. A provider may answer `bad_state` to `debug.breakpoint.*` and
+  `debug.modules.*` then too.
 - A stop with reason `exited` or `detached` returns the session to *detached*.
 - `$/shutdown` releases the target. A failed release is reported as an error
   and keeps the session, so the caller knows the target is still held.
@@ -45,13 +51,18 @@ nothing. Some debuggers need this: on Windows every thread stays stopped from
 the moment an event is received until the next continue, so events must be
 taken only when the client asks.
 
+An event taken this way leaves the target stopped until `debug.continue`,
+whatever its type: a loaded module no less than a breakpoint. The caller
+continues before it polls again. The exception is a stop with reason `exited`
+or `detached`, which ends the session.
+
 ### `Stop`
 
 | Field | Type | |
 |---|---|---|
 | `reason` | string | `breakpoint`, `watchpoint`, `step`, `interrupt`, `signal`, `exception`, `exited` or `detached` |
-| `context` | context id | |
-| `pc` | address | |
+| `context` | context id | may be absent with `exited` or `detached` |
+| `pc` | address | may be absent with `exited` or `detached` |
 | `breakpoint` | integer | optional |
 | `signal` | integer | optional |
 | `exception` | integer | optional; the OS exception code |
@@ -79,7 +90,7 @@ A process exit is a `stop` with reason `exited`.
 | Method | Params | Result |
 |---|---|---|
 | `debug.capabilities` | | The host's capability report, passed through: at least `schema_version`, `backend`, `availability` and `operations` |
-| `debug.attach` | `target`: object with a string `kind` | `arch`, `language_id`, `contexts` (list of `Context`), `stop` |
+| `debug.attach` | `target`: object with a string `kind` | `arch`, `language_id`, `contexts` (list of `Context`), `stop?` |
 | `debug.launch` | `program`, `args?` (list of strings) | `pid` |
 | `debug.detach` | | `{}`. Removes the provider's breakpoints and resumes the target unless `features.detach_keeps_stopped` |
 | `debug.terminate` | | `{}` |
@@ -91,9 +102,15 @@ A process exit is a `stop` with reason `exited`.
 `target` is defined by the provider, except for a user process by id:
 `{"kind": "pid", "pid": 1234}`.
 
+The `stop` of `debug.attach` is where the target stopped. It is absent only
+when the attach leaves the target running, which a provider with
+`features.pull_events` may do; the first stop then arrives as an event.
+
 `debug.launch` is meant for a built-in provider, which inherits the host's
 environment and working directory (RFC 0001 section 6.2). A launched
 program's first stop arrives like any other stop or event.
+
+`over` and `out` are not both true; a callee answers `invalid_params`.
 
 `debug.step` normally answers when the step is done. A provider with
 `features.async_step` may answer `{"running": true}` when the step cannot
@@ -126,10 +143,13 @@ A `Context` is `{id, kind, name?, start_address?, is_main?, suspended?}`, with
 |---|---|---|
 | `debug.breakpoint.set` | `address`, `kind` (`software`, `hardware` or `watch`), `access?` (`r`, `w` or `rw`, only for `watch`), `size?`, `space?` | `id` |
 | `debug.breakpoint.remove` | `id` | `{}` |
-| `debug.breakpoint.list` | | list of `{id, address, kind, enabled}` |
+| `debug.breakpoint.list` | | list of `{id, address, kind, enabled, hits?, temporary?}` |
 | `debug.breakpoint.enable` | `id`, `enabled` | `changed`: false when the breakpoint was already in that state |
 
 A provider never substitutes one kind of breakpoint for another.
+
+`hits` counts the stops at a breakpoint. `temporary` marks one that the
+provider removes by itself, such as the one behind a step over a call.
 
 ## Signals
 
@@ -181,6 +201,10 @@ An `Identity` binds a capture to one process lifetime: `host_id`,
 | `running_access` | register and memory requests on a running target are passed to the backend |
 
 A missing key means false, or for a list that the provider does not say.
+
+A caller that cannot follow `async_step` or `pull_events` refuses a provider
+that advertises it: a running step is not a `Stop`, and a provider that is
+polled never sends `debug.stopped`.
 
 ## Errors
 

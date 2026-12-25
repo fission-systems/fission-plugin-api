@@ -1,13 +1,14 @@
 //! RFC 0001 v1 `debug/1` conformance tests over a deterministic fake target.
 
 use fission_plugin_protocol::{
-    codes, Error, Outcome, Request, DEFAULT_MAX_FRAME_BYTES, VERSION_V0, VERSION_V1,
+    codes, debug, Error, Outcome, Request, DEFAULT_MAX_FRAME_BYTES, VERSION_V0, VERSION_V1,
 };
 use fission_provider_windbg::{
     serve, AttachInfo, BreakpointInfo, BreakpointRequest, DebugContext, DebugProvider,
     DebugTargetBackend, FrameResult, MemorySpace, ModuleEntry, RegisterValue, StopInfo,
-    DEBUG_METHODS,
+    DEBUG_METHODS, DEBUG_NOTIFICATIONS,
 };
+use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -430,6 +431,53 @@ fn a_second_hello_is_bad_state() {
     let again = p.handle_request(&hello_v1());
     assert!(!again.close_after_response);
     assert_eq!(error_code(again.response.outcome), codes::BAD_STATE);
+}
+
+#[test]
+fn every_advertised_method_is_in_the_contract() {
+    for method in DEBUG_METHODS {
+        assert!(debug::METHODS.contains(method), "{method}");
+    }
+    assert_eq!(DEBUG_NOTIFICATIONS, [debug::STOPPED]);
+}
+
+#[test]
+fn a_step_param_it_does_not_advertise_is_refused() {
+    let (mut p, hello) = attached_session();
+    assert_eq!(
+        hello["namespaces"][0]["features"].get("step_out"),
+        None,
+        "this provider advertises step_out now"
+    );
+    let step = json!({"context": 0, "out": true});
+    let result = p.handle_request(&req(2, "debug.step", step));
+    assert_eq!(error_code(result.response.outcome), codes::INVALID_PARAMS);
+}
+
+#[test]
+fn its_answers_parse_as_the_contract_types() {
+    fn typed<T: DeserializeOwned>(value: Value) {
+        serde_json::from_value::<T>(value.clone()).unwrap_or_else(|e| panic!("{e}: {value}"));
+    }
+    let (mut p, _) = session();
+    let mut call = |method: &str, params: Value| {
+        ok(p.handle_request(&req(1, method, params)).response.outcome)
+    };
+    typed::<debug::AttachResult>(call("debug.attach", json!({"target": {"kind": "pid"}})));
+    typed::<debug::ContextsListResult>(call("debug.contexts.list", json!({})));
+    typed::<debug::RegistersReadResult>(call("debug.registers.read", json!({"context": 0})));
+    let read = json!({"address": "0x1000", "size": 4});
+    typed::<debug::MemoryReadResult>(call("debug.memory.read", read));
+    let set = json!({"address": "0x1000", "kind": "software"});
+    typed::<debug::BreakpointSetResult>(call("debug.breakpoint.set", set));
+    typed::<debug::BreakpointListResult>(call("debug.breakpoint.list", json!({})));
+    typed::<debug::StepResult>(call("debug.step", json!({"context": 0})));
+    typed::<debug::ModulesListResult>(call("debug.modules.list", json!({})));
+    typed::<debug::NoResult>(call("debug.continue", json!({})));
+    typed::<debug::NoResult>(call("debug.interrupt", json!({})));
+    let stopped = only_frame(p.poll(NO_WAIT));
+    assert_eq!(stopped["method"], debug::STOPPED);
+    typed::<debug::Stop>(stopped["params"].clone());
 }
 
 #[test]
