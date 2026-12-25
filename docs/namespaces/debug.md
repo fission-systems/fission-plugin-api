@@ -118,6 +118,11 @@ finish inside the call, such as a step over a call; the stop arrives as after
 `debug.continue`. A provider without it may answer `timeout` instead, and then
 too the target runs and `debug.stopped` follows.
 
+A callee waits at most 30 s for the target within one request, then answers
+`timeout`. A caller's default deadline is 40 s; for `debug.events.poll` it adds
+`timeout_ms` to it. Before `$/shutdown`, a caller releases the target with
+`debug.detach` or `debug.terminate` (RFC 0001 sections 6.2 and 6.4).
+
 ## Contexts, registers and memory
 
 | Method | Params | Result |

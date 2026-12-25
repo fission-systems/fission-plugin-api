@@ -1,7 +1,8 @@
 # RFC 0001: one protocol for consumers and providers
 
 - **Status:** Accepted, 2026-12-08. The owner accepted Q1–Q12 as recommended (section 12).
-  Amended 2026-12-25 for Fission ADR 0041 (sections 6.2 and 7.1).
+  Amended 2026-12-25 for Fission ADR 0041 (sections 6.2 and 7.1), and
+  2026-12-26 for the `debug/1` deadlines (sections 6.1, 6.2 and 6.4).
 - **Date:** 2026-12-08
 - **Scope:** this repository (protocol v1, the SDKs, the reference host, two
   standard namespaces). The Fission-side hooks in section 8 are a sketch only;
@@ -282,7 +283,7 @@ Fission already depends on `serde_json`.
     "filesystem": {"read": [], "write": ["$PROVIDER_CACHE"]},
     "env": ["RUST_LOG"]
   },
-  "limits": {"request_timeout_ms": 10000, "max_frame_bytes": 1048576}
+  "limits": {"request_timeout_ms": 40000, "max_frame_bytes": 1048576}
 }
 ```
 
@@ -314,6 +315,10 @@ Fission already depends on `serde_json`.
   `shutdown_grace_ms` (default 2 s), then kills the process. Fission's
   Ctrl-C path does the same, after sending `$/cancel` for every outstanding
   request.
+- **Release a target first.** The grace is too short to wait for a running
+  target to stop, and killing a debugger can end its target. So a host
+  releases a `debug/1` target with `debug.detach` or `debug.terminate`, under
+  the request deadline, before it sends `$/shutdown`.
 
 #### Built-in provider
 
@@ -372,16 +377,24 @@ rules below limit damage and say honestly what was enforced.
 
 - **Per request.** The deadline is `timeout_ms` from the request params when
   the namespace allows it, otherwise the manifest's `request_timeout_ms`,
-  capped by Fission's policy ceiling. On expiry the caller sends
-  `$/cancel`, waits `cancel_grace_ms` (default 1 s) for the `cancelled`
-  response, then kills the process. Killing ends the session: every
-  outstanding request fails with `timeout`, and later calls fail with
+  otherwise the default below, capped by Fission's policy ceiling. On expiry
+  the caller sends `$/cancel`, waits `cancel_grace_ms` (default 1 s) for the
+  `cancelled` response, then kills the process. Killing ends the session:
+  every outstanding request fails with `timeout`, and later calls fail with
   `transport`.
+- **Defaults.** 40 s for a `debug/1` request, 10 s for any other.
+  `debug/1` is longer because `attach`, `step` and `detach` wait for the
+  target to stop, and killing a debugger can end its target. A `debug/1`
+  callee therefore waits at most 30 s for the target within one request and
+  then answers `timeout` itself, which keeps the session. A manifest that
+  sets `request_timeout_ms` for a debug provider sets it above that wait.
+- **`debug.events.poll`.** Its `timeout_ms` is how long the callee waits for
+  an event, not the deadline. The deadline is that wait added to the one the
+  other rules give.
 - **Long waits are notifications, not long requests.** `debug.continue`
   returns as soon as the target runs, and the stop arrives later as
   `debug.stopped`. `prove.check` takes an explicit `timeout_ms` (minutes are
-  normal) and reports `$/progress`. The default request timeout can stay
-  short (10 s).
+  normal) and reports `$/progress`.
 - **Idle.** A provider session with nothing outstanding for
   `idle_timeout_ms` (default 10 min) is shut down.
 
