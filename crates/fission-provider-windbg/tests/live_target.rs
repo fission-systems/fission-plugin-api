@@ -3,6 +3,7 @@
 #![cfg(all(target_os = "windows", target_arch = "x86_64"))]
 
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
@@ -68,6 +69,99 @@ fn fill_a_vector_register() -> ! {
     }
 }
 
+#[link(name = "kernel32", kind = "raw-dylib")]
+extern "system" {
+    fn VirtualAlloc(address: *const u8, size: usize, kind: u32, protect: u32) -> *mut u8;
+    fn VirtualFree(address: *mut u8, size: usize, kind: u32) -> i32;
+    fn GetModuleHandleW(name: *const u16) -> usize;
+    fn CreateFileMappingW(
+        file: isize,
+        security: *const u8,
+        protect: u32,
+        size_high: u32,
+        size_low: u32,
+        name: *const u16,
+    ) -> isize;
+    fn MapViewOfFile(
+        mapping: isize,
+        access: u32,
+        offset_high: u32,
+        offset_low: u32,
+        size: usize,
+    ) -> usize;
+}
+
+/// Memory of different kinds, as `at <name> <address>` lines.
+fn show_pages() {
+    const COMMIT_AND_RESERVE: u32 = 0x3000;
+    const NO_ACCESS: u32 = 0x01;
+    const READONLY: u32 = 0x02;
+    const READWRITE: u32 = 0x04;
+    const EXECUTE_READWRITE: u32 = 0x40;
+    const INVALID_HANDLE: isize = -1;
+    const MAP_READ_EXECUTE: u32 = 0x24;
+    static CONSTANT: [u8; 16] = [7; 16];
+    static mut UNTOUCHED: [u8; 12288] = [7; 12288];
+
+    let allocate = |protect| {
+        // SAFETY: Asks for new memory, which nothing uses.
+        let page = unsafe { VirtualAlloc(std::ptr::null(), 4096, COMMIT_AND_RESERVE, protect) };
+        assert!(!page.is_null());
+        page as usize
+    };
+    // SAFETY: A new section of its own, mapped where the system chooses.
+    let view = unsafe {
+        let section = CreateFileMappingW(
+            INVALID_HANDLE,
+            std::ptr::null(),
+            EXECUTE_READWRITE,
+            0,
+            4096,
+            std::ptr::null(),
+        );
+        MapViewOfFile(section, MAP_READ_EXECUTE, 0, 0, 0)
+    };
+    assert_ne!(view, 0);
+    for (name, address) in [
+        ("no-access", allocate(NO_ACCESS)),
+        ("read-only", allocate(READONLY)),
+        ("writable", allocate(READWRITE)),
+        // SAFETY: A null name asks for the image of this process.
+        ("image-header", unsafe {
+            GetModuleHandleW(std::ptr::null())
+        }),
+        ("constant", CONSTANT.as_ptr() as usize),
+        // Never read or written, so still shared with the image file.
+        ("untouched-data", (&raw const UNTOUCHED) as usize + 6000),
+        ("executable-view", view),
+    ] {
+        println!("at {name} {address:#x}");
+    }
+    println!("at end 0x0");
+}
+
+/// Allocate a page, say where, and free it at the next order.
+fn lend_a_page(orders: &mut impl Iterator<Item = String>) {
+    const COMMIT_AND_RESERVE: u32 = 0x3000;
+    const EXECUTE_READWRITE: u32 = 0x40;
+    const RELEASE: u32 = 0x8000;
+    // SAFETY: Asks for new memory, and nothing runs or reads it.
+    let page = unsafe {
+        VirtualAlloc(
+            std::ptr::null(),
+            4096,
+            COMMIT_AND_RESERVE,
+            EXECUTE_READWRITE,
+        )
+    };
+    assert!(!page.is_null());
+    println!("page {:#x}", page as usize);
+    orders.next();
+    // SAFETY: `page` is the start of the allocation above, which nothing uses.
+    assert_ne!(unsafe { VirtualFree(page, 0, RELEASE) }, 0);
+    println!("freed");
+}
+
 /// Runs only when the target is told to `exit`.
 #[inline(never)]
 extern "C" fn leave(code: i32) {
@@ -81,16 +175,21 @@ fn target_process() {
     if std::env::var_os(TARGET_ENV).is_none() {
         return;
     }
-    std::thread::spawn(|| match std::io::stdin().lines().next() {
-        Some(Ok(order)) if order == "exit" => leave(EXIT_CODE),
-        Some(Ok(order)) if order == "hang" => hold_the_loader_lock(),
-        Some(Ok(order)) if order == "fill" => fill_a_vector_register(),
-        // SAFETY: Not safe at all: address 8 is never mapped, and the access
-        // violation is the point.
-        Some(Ok(order)) if order == "crash" => unsafe {
-            std::ptr::without_provenance_mut::<u64>(8).write_volatile(1);
-        },
-        _ => {}
+    std::thread::spawn(|| {
+        let mut orders = std::io::stdin().lines().map_while(Result::ok);
+        match orders.next().as_deref() {
+            Some("exit") => leave(EXIT_CODE),
+            Some("hang") => hold_the_loader_lock(),
+            Some("fill") => fill_a_vector_register(),
+            Some("page") => lend_a_page(&mut orders),
+            Some("pages") => show_pages(),
+            // SAFETY: Not safe at all: address 8 is never mapped, and the
+            // access violation is the point.
+            Some("crash") => unsafe {
+                std::ptr::without_provenance_mut::<u64>(8).write_volatile(1);
+            },
+            _ => {}
+        }
     });
     println!(
         "addresses {:#x} {:#x} {:#x}",
@@ -154,7 +253,8 @@ impl Target {
         }
     }
 
-    /// Tell the target to `exit`, `crash`, `hang` or `fill` as soon as it runs.
+    /// Tell the target to `exit`, `crash`, `hang`, `fill`, show its `pages` or
+    /// lend a `page` as soon as it runs.
     fn order(&mut self, order: &str) {
         writeln!(self.child.stdin.as_mut().unwrap(), "{order}").unwrap();
     }
@@ -167,6 +267,23 @@ impl Target {
             }
             assert!(Instant::now() < deadline, "the target did not exit");
             std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// The addresses of the memory the target shows when told to.
+    fn pages(&mut self) -> HashMap<String, String> {
+        self.order("pages");
+        let mut pages = HashMap::new();
+        loop {
+            let line = self.next_line();
+            if let Some((name, address)) =
+                line.strip_prefix("at ").and_then(|at| at.split_once(' '))
+            {
+                if name == "end" {
+                    return pages;
+                }
+                pages.insert(name.to_string(), address.to_string());
+            }
         }
     }
 
@@ -879,4 +996,70 @@ fn the_halves_of_a_vector_register_hold_its_value() {
         halves[0]["value"] == ones && halves[1]["value"] == ones
     });
     assert!(filled, "no thread has all of `ymm6` set in {contexts}");
+}
+
+#[test]
+fn a_software_breakpoint_is_refused_where_the_engine_cannot_write_it() {
+    let mut target = Target::start();
+    let pages = target.pages();
+    let mut provider = Provider::attached_to(&target);
+    for (address, expected) in [
+        ("0x10", "unmapped"),
+        ("0xffff800000000000", "unmapped"),
+        (pages["no-access"].as_str(), "unmapped"),
+        // `KUSER_SHARED_DATA`, which every process can read and none can write.
+        ("0x7ffe0000", "unsupported"),
+        (pages["read-only"].as_str(), "unsupported"),
+        // `WriteVirtual` writes to these, the engine's breakpoint does not.
+        (pages["image-header"].as_str(), "unsupported"),
+        (pages["constant"].as_str(), "unsupported"),
+        (pages["executable-view"].as_str(), "unsupported"),
+    ] {
+        let set = json!({"address": address, "kind": "software"});
+        let code = provider.refused("debug.breakpoint.set", set);
+        assert_eq!(code, expected, "{address}");
+    }
+    assert_eq!(
+        provider.request("debug.breakpoint.list", json!({})),
+        json!([])
+    );
+    // A debug register writes nothing into the target.
+    provider.set_breakpoint(json!({"address": "0x7ffe0000", "kind": "hardware"}));
+    // What is accepted must not cost the session when the target resumes.
+    for page in ["writable", "untouched-data"] {
+        provider.set_breakpoint(json!({"address": pages[page], "kind": "software"}));
+    }
+    let id = provider.set_breakpoint(json!({"address": target.beat_at, "kind": "software"}));
+    provider.resume();
+    assert_eq!(provider.stopped()["breakpoint"], id);
+    // Looking at an address must not undo the breakpoint already there.
+    let again = provider.set_breakpoint(json!({"address": target.beat_at, "kind": "software"}));
+    provider.request("debug.breakpoint.remove", json!({"id": again}));
+    provider.resume();
+    assert_eq!(provider.stopped()["breakpoint"], id);
+}
+
+#[test]
+fn freeing_the_memory_under_a_breakpoint_keeps_the_session() {
+    let mut target = Target::start();
+    target.order("page");
+    let page = loop {
+        if let Some(page) = target.next_line().strip_prefix("page ") {
+            break page.to_string();
+        }
+    };
+    let mut provider = Provider::attached_to(&target);
+    provider.set_breakpoint(json!({"address": page, "kind": "software"}));
+    provider.resume();
+    target.order("free");
+    while target.next_line() != "freed" {}
+    // The engine can neither take its instruction out of freed memory nor put
+    // it back, and goes on. Checking when it is set is therefore enough.
+    provider.request("debug.interrupt", json!({}));
+    let context = provider.stopped()["context"].clone();
+    provider.request("debug.step", json!({"context": context}));
+    provider.resume();
+    target.assert_running();
+    provider.request("debug.detach", json!({}));
+    target.assert_released();
 }
