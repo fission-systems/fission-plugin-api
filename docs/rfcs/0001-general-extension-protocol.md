@@ -1,6 +1,7 @@
 # RFC 0001: one protocol for consumers and providers
 
 - **Status:** Accepted, 2026-12-08. The owner accepted Q1–Q12 as recommended (section 12).
+  Amended 2026-12-25 for Fission ADR 0041 (sections 6.2 and 7.1).
 - **Date:** 2026-12-08
 - **Scope:** this repository (protocol v1, the SDKs, the reference host, two
   standard namespaces). The Fission-side hooks in section 8 are a sketch only;
@@ -314,6 +315,31 @@ Fission already depends on `serde_json`.
   Ctrl-C path does the same, after sending `$/cancel` for every outstanding
   request.
 
+#### Built-in provider
+
+Added by the 2026-12-25 amendment. A host may run part of itself as a
+provider, to put native code behind the process boundary. Such a *built-in
+provider* is the host's own executable, so the rules above differ for it:
+
+- **No flag and no discovery.** The host starts itself. A third-party
+  provider still starts only when a flag names it.
+- **The host's process context.** It inherits the environment, the working
+  directory and stdio, so that a program it launches gets what it would get
+  from the host. It writes nothing to stdout.
+- **Connect-back transport.** Because stdio is taken, the host opens a
+  one-connection endpoint and the child connects to it: a Unix domain socket
+  in a new directory with mode 0700, or on Windows a loopback TCP port with a
+  single-use token. The token is in neither the argument list nor the
+  target's environment. The frames are those of section 5.1.
+- **Same version.** The host refuses a built-in provider whose `peer.version`
+  is not its own.
+- **Never abandons a target.** On `$/shutdown` or end of connection it
+  releases the target as the host would, before it exits. The host does not
+  kill it on a request timeout, because killing a debugger can take its
+  target with it.
+- **No provenance record.** Its answers are the host's own, so section 6.7
+  does not apply.
+
 ### 6.3 Permissions and confinement
 
 The process boundary contains crashes. It is not a security sandbox. A
@@ -440,7 +466,18 @@ Notification `debug.stopped` carries a `Stop`:
 
 State rules: `debug.step`, `debug.registers.*` and `debug.memory.*` on a
 running target return `bad_state`. Exactly one `debug.stopped` follows every
-`debug.continue`, unless the session ends first. How the provider talks to
+`debug.continue`, unless the session ends first.
+
+**Amended 2026-12-25.** The [namespace document](../namespaces/debug.md) is
+the current contract. It adds fifteen optional methods, and four features that
+a provider advertises when it behaves differently from the draft above:
+
+| Feature | What changes |
+|---|---|
+| `step_out` | `debug.step` takes `out`. |
+| `async_step` | `debug.step` may answer that the target is running; the stop arrives as after `debug.continue`. |
+| `pull_events` | Nothing is pushed. The provider waits for the target only inside `debug.events.poll`. |
+| `running_access` | Register and memory requests on a running target answer what the backend answers, not `bad_state`. | How the provider talks to
 the target (gdb RSP packets `Z0`, `c`, `s`, `g`, `m`; KDNET; a probe's
 API) is the provider's business.
 
