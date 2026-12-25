@@ -15,6 +15,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+pub mod debug;
+
 /// The v0 protocol version. Kept as `VERSION` for existing v0 callers.
 pub const VERSION_V0: u32 = 0;
 pub const VERSION: u32 = VERSION_V0;
