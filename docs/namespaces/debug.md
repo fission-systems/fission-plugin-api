@@ -5,6 +5,10 @@ KD link, or a bare-metal target behind a probe. This document is the contract.
 [RFC 0001](../rfcs/0001-general-extension-protocol.md) gives the background,
 the framing and the lifecycle rules.
 
+The same shapes are given as Rust types (`fission_plugin_protocol::debug`), as
+a JSON Schema ([`schemas/debug/1`](../../schemas/debug/1/debug.schema.json)) and
+as transcripts ([`tests/transcripts/debug`](../../tests/transcripts/debug)).
+
 ## Conventions
 
 - A provider lists the methods it serves in `hello`. Every method is optional;

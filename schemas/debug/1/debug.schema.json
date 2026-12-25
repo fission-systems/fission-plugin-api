@@ -1,0 +1,502 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "debug/1",
+  "description": "The params and result of each debug/1 method, as $defs named <method>.params and <method>.result. docs/namespaces/debug.md is the contract.",
+  "$defs": {
+    "Address": {"type": "string", "pattern": "^0x(0|[1-9a-f][0-9a-f]{0,15})$"},
+    "Bytes": {"type": "string", "pattern": "^([0-9a-f]{2})*$"},
+    "RegisterValue": {
+      "description": "Written like an address, but a register may be wider than 64 bits.",
+      "type": "string",
+      "pattern": "^0x(0|[1-9a-f][0-9a-f]*)$"
+    },
+    "ContextId": {"type": ["integer", "string"], "minimum": 0},
+    "Context": {
+      "type": "object",
+      "properties": {
+        "id": {"$ref": "#/$defs/ContextId"},
+        "kind": {"enum": ["thread", "cpu"]},
+        "name": {"type": "string"},
+        "start_address": {"$ref": "#/$defs/Address"},
+        "is_main": {"type": "boolean"},
+        "suspended": {"type": "boolean"}
+      },
+      "required": ["id", "kind"]
+    },
+    "Stop": {
+      "type": "object",
+      "properties": {
+        "reason": {
+          "enum": [
+            "breakpoint",
+            "watchpoint",
+            "step",
+            "interrupt",
+            "signal",
+            "exception",
+            "exited",
+            "detached"
+          ]
+        },
+        "context": {"$ref": "#/$defs/ContextId"},
+        "pc": {"$ref": "#/$defs/Address"},
+        "breakpoint": {"type": "integer", "minimum": 0},
+        "signal": {"type": "integer", "minimum": 0},
+        "exception": {"type": "integer", "minimum": 0},
+        "first_chance": {"type": "boolean"},
+        "exit_code": {"type": "integer", "minimum": 0}
+      },
+      "required": ["reason", "context", "pc"]
+    },
+    "Event": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {"type": {"const": "stop"}, "stop": {"$ref": "#/$defs/Stop"}},
+          "required": ["type", "stop"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {"const": "process_created"},
+            "pid": {"type": "integer", "minimum": 0},
+            "context": {"$ref": "#/$defs/ContextId"}
+          },
+          "required": ["type", "pid", "context"]
+        },
+        {
+          "type": "object",
+          "properties": {"type": {"const": "thread_created"}, "context": {"$ref": "#/$defs/ContextId"}},
+          "required": ["type", "context"]
+        },
+        {
+          "type": "object",
+          "properties": {"type": {"const": "thread_exited"}, "context": {"$ref": "#/$defs/ContextId"}},
+          "required": ["type", "context"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {"const": "module_loaded"},
+            "base": {"$ref": "#/$defs/Address"},
+            "name": {"type": "string"}
+          },
+          "required": ["type", "base", "name"]
+        },
+        {
+          "type": "object",
+          "properties": {"type": {"const": "module_unloaded"}, "base": {"$ref": "#/$defs/Address"}},
+          "required": ["type", "base"]
+        },
+        {
+          "type": "object",
+          "properties": {"type": {"const": "output"}, "message": {"type": "string"}},
+          "required": ["type", "message"]
+        }
+      ]
+    },
+    "Mapping": {
+      "type": "object",
+      "properties": {
+        "runtime_start": {"$ref": "#/$defs/Address"},
+        "runtime_end": {"$ref": "#/$defs/Address"},
+        "file_offset": {"oneOf": [{"$ref": "#/$defs/Address"}, {"type": "null"}]},
+        "permissions": {"oneOf": [{"type": "string"}, {"type": "null"}]},
+        "path": {"oneOf": [{"type": "string"}, {"type": "null"}]}
+      },
+      "required": ["runtime_start", "runtime_end", "file_offset", "permissions", "path"]
+    },
+    "AddressTransform": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "status": {"const": "resolved"},
+            "format": {"type": "string"},
+            "analysis_address_domain": {"type": "string"},
+            "runtime_address_domain": {"type": "string"},
+            "formula": {"type": "string"},
+            "load_bias": {"type": "integer"}
+          },
+          "required": [
+            "status",
+            "format",
+            "analysis_address_domain",
+            "runtime_address_domain",
+            "formula",
+            "load_bias"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {"status": {"const": "not_applicable"}, "reason": {"type": "string"}},
+          "required": ["status", "reason"]
+        },
+        {
+          "type": "object",
+          "properties": {"status": {"const": "unavailable"}, "reason": {"type": "string"}},
+          "required": ["status", "reason"]
+        }
+      ]
+    },
+    "ReportedModule": {
+      "type": "object",
+      "properties": {
+        "path": {"type": "string"},
+        "name": {"type": "string"},
+        "device": {"oneOf": [{"type": "string"}, {"type": "null"}]},
+        "inode": {"oneOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]},
+        "mappings": {"type": "array", "items": {"$ref": "#/$defs/Mapping"}},
+        "address_transform": {"$ref": "#/$defs/AddressTransform"}
+      },
+      "required": ["path", "name", "device", "inode", "mappings", "address_transform"]
+    },
+    "Identity": {
+      "type": "object",
+      "properties": {
+        "host_id": {"oneOf": [{"type": "string"}, {"type": "null"}]},
+        "session_id": {"type": "string"},
+        "pid": {"type": "integer", "minimum": 0},
+        "lifetime_token": {"oneOf": [{"type": "string"}, {"type": "null"}]},
+        "architecture": {"oneOf": [{"type": "string"}, {"type": "null"}]}
+      },
+      "required": ["host_id", "session_id", "pid", "lifetime_token", "architecture"]
+    },
+    "debug.capabilities.params": {"type": "object", "additionalProperties": false},
+    "debug.capabilities.result": {
+      "type": "object",
+      "properties": {
+        "schema_version": {"type": "integer", "minimum": 0},
+        "backend": {"type": "string"},
+        "availability": {},
+        "operations": {}
+      },
+      "required": ["schema_version", "backend", "availability", "operations"]
+    },
+    "debug.attach.params": {
+      "type": "object",
+      "properties": {
+        "target": {
+          "type": "object",
+          "properties": {"kind": {"type": "string"}},
+          "required": ["kind"]
+        }
+      },
+      "required": ["target"],
+      "additionalProperties": false
+    },
+    "debug.attach.result": {
+      "type": "object",
+      "properties": {
+        "arch": {"type": "string"},
+        "language_id": {"type": "string"},
+        "contexts": {"type": "array", "items": {"$ref": "#/$defs/Context"}},
+        "stop": {"$ref": "#/$defs/Stop"}
+      },
+      "required": ["arch", "language_id", "contexts", "stop"]
+    },
+    "debug.launch.params": {
+      "type": "object",
+      "properties": {
+        "program": {"type": "string"},
+        "args": {"type": "array", "items": {"type": "string"}}
+      },
+      "required": ["program"],
+      "additionalProperties": false
+    },
+    "debug.launch.result": {
+      "type": "object",
+      "properties": {"pid": {"type": "integer", "minimum": 0}},
+      "required": ["pid"]
+    },
+    "debug.detach.params": {"type": "object", "additionalProperties": false},
+    "debug.detach.result": {"type": "object"},
+    "debug.terminate.params": {"type": "object", "additionalProperties": false},
+    "debug.terminate.result": {"type": "object"},
+    "debug.continue.params": {
+      "type": "object",
+      "properties": {"context": {"$ref": "#/$defs/ContextId"}},
+      "additionalProperties": false
+    },
+    "debug.continue.result": {"type": "object"},
+    "debug.interrupt.params": {"type": "object", "additionalProperties": false},
+    "debug.interrupt.result": {"type": "object"},
+    "debug.step.params": {
+      "type": "object",
+      "properties": {
+        "context": {"$ref": "#/$defs/ContextId"},
+        "over": {"type": "boolean"},
+        "out": {"type": "boolean"}
+      },
+      "required": ["context"],
+      "additionalProperties": false
+    },
+    "debug.step.result": {
+      "oneOf": [
+        {"$ref": "#/$defs/Stop"},
+        {
+          "type": "object",
+          "properties": {"running": {"const": true}},
+          "required": ["running"]
+        }
+      ]
+    },
+    "debug.events.poll.params": {
+      "type": "object",
+      "properties": {"timeout_ms": {"type": "integer", "minimum": 0}},
+      "required": ["timeout_ms"],
+      "additionalProperties": false
+    },
+    "debug.events.poll.result": {
+      "type": "object",
+      "properties": {"event": {"oneOf": [{"$ref": "#/$defs/Event"}, {"type": "null"}]}},
+      "required": ["event"]
+    },
+    "debug.contexts.list.params": {"type": "object", "additionalProperties": false},
+    "debug.contexts.list.result": {"type": "array", "items": {"$ref": "#/$defs/Context"}},
+    "debug.registers.read.params": {
+      "type": "object",
+      "properties": {
+        "context": {"$ref": "#/$defs/ContextId"},
+        "names": {"type": "array", "items": {"type": "string"}}
+      },
+      "required": ["context"],
+      "additionalProperties": false
+    },
+    "debug.registers.read.result": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {"type": "string"},
+          "bits": {"type": "integer", "minimum": 0},
+          "value": {"$ref": "#/$defs/RegisterValue"}
+        },
+        "required": ["name", "bits", "value"]
+      }
+    },
+    "debug.registers.write.params": {
+      "type": "object",
+      "properties": {
+        "context": {"$ref": "#/$defs/ContextId"},
+        "name": {"type": "string"},
+        "value": {"$ref": "#/$defs/RegisterValue"}
+      },
+      "required": ["context", "name", "value"],
+      "additionalProperties": false
+    },
+    "debug.registers.write.result": {"type": "object"},
+    "debug.memory.read.params": {
+      "type": "object",
+      "properties": {
+        "address": {"$ref": "#/$defs/Address"},
+        "size": {"type": "integer", "minimum": 0},
+        "space": {"enum": ["virtual", "physical"]},
+        "context": {"$ref": "#/$defs/ContextId"},
+        "partial": {"type": "boolean"}
+      },
+      "required": ["address", "size"],
+      "additionalProperties": false
+    },
+    "debug.memory.read.result": {
+      "type": "object",
+      "properties": {"address": {"$ref": "#/$defs/Address"}, "bytes": {"$ref": "#/$defs/Bytes"}},
+      "required": ["address", "bytes"]
+    },
+    "debug.memory.write.params": {
+      "type": "object",
+      "properties": {
+        "address": {"$ref": "#/$defs/Address"},
+        "bytes": {"$ref": "#/$defs/Bytes"},
+        "space": {"enum": ["virtual", "physical"]},
+        "context": {"$ref": "#/$defs/ContextId"}
+      },
+      "required": ["address", "bytes"],
+      "additionalProperties": false
+    },
+    "debug.memory.write.result": {"type": "object"},
+    "debug.memory.allocate.params": {
+      "type": "object",
+      "properties": {"size": {"type": "integer", "minimum": 0}, "address": {"$ref": "#/$defs/Address"}},
+      "required": ["size"],
+      "additionalProperties": false
+    },
+    "debug.memory.allocate.result": {
+      "type": "object",
+      "properties": {"address": {"$ref": "#/$defs/Address"}},
+      "required": ["address"]
+    },
+    "debug.memory.free.params": {
+      "type": "object",
+      "properties": {"address": {"$ref": "#/$defs/Address"}},
+      "required": ["address"],
+      "additionalProperties": false
+    },
+    "debug.memory.free.result": {"type": "object"},
+    "debug.memory.protection.get.params": {
+      "type": "object",
+      "properties": {"address": {"$ref": "#/$defs/Address"}},
+      "required": ["address"],
+      "additionalProperties": false
+    },
+    "debug.memory.protection.get.result": {
+      "type": "object",
+      "properties": {"protection": {"type": "integer", "minimum": 0}},
+      "required": ["protection"]
+    },
+    "debug.memory.protection.set.params": {
+      "type": "object",
+      "properties": {
+        "address": {"$ref": "#/$defs/Address"},
+        "size": {"type": "integer", "minimum": 0},
+        "protection": {"type": "integer", "minimum": 0}
+      },
+      "required": ["address", "size", "protection"],
+      "additionalProperties": false
+    },
+    "debug.memory.protection.set.result": {"type": "object"},
+    "debug.breakpoint.set.params": {
+      "type": "object",
+      "properties": {
+        "address": {"$ref": "#/$defs/Address"},
+        "kind": {"enum": ["software", "hardware", "watch"]},
+        "access": {"enum": ["r", "w", "rw"]},
+        "size": {"type": "integer", "minimum": 0},
+        "space": {"enum": ["virtual", "physical"]}
+      },
+      "required": ["address", "kind"],
+      "additionalProperties": false
+    },
+    "debug.breakpoint.set.result": {
+      "type": "object",
+      "properties": {"id": {"type": "integer", "minimum": 0}},
+      "required": ["id"]
+    },
+    "debug.breakpoint.remove.params": {
+      "type": "object",
+      "properties": {"id": {"type": "integer", "minimum": 0}},
+      "required": ["id"],
+      "additionalProperties": false
+    },
+    "debug.breakpoint.remove.result": {"type": "object"},
+    "debug.breakpoint.list.params": {"type": "object", "additionalProperties": false},
+    "debug.breakpoint.list.result": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {"type": "integer", "minimum": 0},
+          "address": {"$ref": "#/$defs/Address"},
+          "kind": {"type": "string"},
+          "enabled": {"type": "boolean"}
+        },
+        "required": ["id", "address", "kind", "enabled"]
+      }
+    },
+    "debug.breakpoint.enable.params": {
+      "type": "object",
+      "properties": {"id": {"type": "integer", "minimum": 0}, "enabled": {"type": "boolean"}},
+      "required": ["id", "enabled"],
+      "additionalProperties": false
+    },
+    "debug.breakpoint.enable.result": {
+      "type": "object",
+      "properties": {"changed": {"type": "boolean"}},
+      "required": ["changed"]
+    },
+    "debug.signal.get.params": {"type": "object", "additionalProperties": false},
+    "debug.signal.get.result": {
+      "type": "object",
+      "properties": {"signal": {"oneOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]}},
+      "required": ["signal"]
+    },
+    "debug.signal.discard.params": {"type": "object", "additionalProperties": false},
+    "debug.signal.discard.result": {
+      "type": "object",
+      "properties": {"signal": {"oneOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]}},
+      "required": ["signal"]
+    },
+    "debug.modules.list.params": {"type": "object", "additionalProperties": false},
+    "debug.modules.list.result": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {"type": "string"},
+          "base": {"$ref": "#/$defs/Address"},
+          "size": {"type": "integer", "minimum": 0},
+          "path": {"type": "string"}
+        },
+        "required": ["name", "base", "size"]
+      }
+    },
+    "debug.modules.report.params": {"type": "object", "additionalProperties": false},
+    "debug.modules.report.result": {
+      "type": "object",
+      "properties": {
+        "schema_version": {"type": "integer", "minimum": 0},
+        "pid": {"type": "integer", "minimum": 0},
+        "completeness": {"enum": ["complete", "partial"]},
+        "modules": {"type": "array", "items": {"$ref": "#/$defs/ReportedModule"}},
+        "other_mappings": {"type": "array", "items": {"$ref": "#/$defs/Mapping"}},
+        "diagnostics": {"type": "array", "items": {"type": "string"}}
+      },
+      "required": [
+        "schema_version",
+        "pid",
+        "completeness",
+        "modules",
+        "other_mappings",
+        "diagnostics"
+      ]
+    },
+    "debug.modules.exports.params": {
+      "type": "object",
+      "properties": {"base": {"$ref": "#/$defs/Address"}},
+      "required": ["base"],
+      "additionalProperties": false
+    },
+    "debug.modules.exports.result": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {"type": "string"},
+          "address": {"$ref": "#/$defs/Address"},
+          "ordinal": {"type": "integer", "minimum": 0}
+        },
+        "required": ["name", "address"]
+      }
+    },
+    "debug.modules.imports.params": {
+      "type": "object",
+      "properties": {"base": {"$ref": "#/$defs/Address"}},
+      "required": ["base"],
+      "additionalProperties": false
+    },
+    "debug.modules.imports.result": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "module": {"type": "string"},
+          "address": {"$ref": "#/$defs/Address"},
+          "name": {"type": "string"},
+          "ordinal": {"type": "integer", "minimum": 0}
+        },
+        "required": ["module", "address"]
+      }
+    },
+    "debug.identity.params": {
+      "type": "object",
+      "properties": {"session_id": {"type": "string"}},
+      "required": ["session_id"],
+      "additionalProperties": false
+    },
+    "debug.identity.result": {
+      "type": "object",
+      "properties": {"identity": {"oneOf": [{"$ref": "#/$defs/Identity"}, {"type": "null"}]}},
+      "required": ["identity"]
+    }
+  }
+}
