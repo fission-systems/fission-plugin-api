@@ -7,7 +7,8 @@
 //! - `IDebugDataSpaces`: `ReadVirtual`/`WriteVirtual`, `ReadPhysical`/`WritePhysical`
 //! - `IDebugRegisters`: `GetIndexByName`, `GetDescription`, `GetValue`, `SetValue`
 //! - `IDebugSymbols`: `GetNumberModules`, `GetModuleByIndex`, `GetModuleParameters`, `GetModuleNameString`
-//! - `IDebugSystemObjects`: `GetNumberThreads`, `GetThreadIdsByIndex`, `SetCurrentThreadId`
+//! - `IDebugSystemObjects`: `GetNumberThreads`, `GetThreadIdsByIndex`, `SetCurrentThreadId`,
+//!   `GetCurrentProcessHandle` (to try a breakpoint address with `WriteProcessMemory`)
 //!
 //! The engine runs a target only inside `WaitForEvent`, and only on the thread
 //! that attached to it, so it gets a thread of its own ([`Engine`]) that waits
@@ -31,7 +32,8 @@ use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::time::Duration;
 use windows::core::{Interface, PCSTR};
 use windows::Win32::Foundation::{
-    STATUS_BREAKPOINT, STATUS_SINGLE_STEP, STATUS_WX86_BREAKPOINT, STATUS_WX86_SINGLE_STEP, S_FALSE,
+    HANDLE, STATUS_BREAKPOINT, STATUS_SINGLE_STEP, STATUS_WX86_BREAKPOINT, STATUS_WX86_SINGLE_STEP,
+    S_FALSE,
 };
 use windows::Win32::System::Diagnostics::Debug::Extensions::{
     DebugCreate, IDebugBreakpoint, IDebugClient, IDebugControl, IDebugDataSpaces, IDebugRegisters,
@@ -47,6 +49,7 @@ use windows::Win32::System::Diagnostics::Debug::Extensions::{
     DEBUG_VALUE_INT16, DEBUG_VALUE_INT32, DEBUG_VALUE_INT64, DEBUG_VALUE_INT8,
     DEBUG_VALUE_VECTOR128, DEBUG_VALUE_VECTOR64,
 };
+use windows::Win32::System::Diagnostics::Debug::{ReadProcessMemory, WriteProcessMemory};
 
 /// How long `debug.attach` and `debug.step` wait for their stop.
 const WAIT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -78,6 +81,8 @@ struct DbgEngSession {
     /// the wrapper after that would call `Release` on freed memory.
     breakpoints: BTreeMap<u64, (ManuallyDrop<IDebugBreakpoint>, BreakpointInfo)>,
     is_kernel: bool,
+    /// Attached to a running process, not a kernel or a dump.
+    live_process: bool,
     ended: bool,
 }
 
@@ -420,6 +425,7 @@ impl Engine {
             sysobj,
             breakpoints: BTreeMap::new(),
             is_kernel,
+            live_process: false,
             ended: false,
         })
     }
@@ -442,6 +448,44 @@ impl Engine {
         // SAFETY: Switches the DbgEng logical thread/CPU context.
         unsafe { session.sysobj.SetCurrentThreadId(context as u32) }
             .map_err(|e| dbg_err("SetCurrentThreadId", e))
+    }
+
+    /// The engine takes a `software` breakpoint at any address, and writes its
+    /// instruction with `WriteProcessMemory` when the process resumes. Where
+    /// that fails, so does the wait, and the session is over. So try it now,
+    /// with the byte that is there.
+    ///
+    /// `WriteVirtual` is no such test: it also writes to read-only pages of an
+    /// image, such as `.rdata`, where the breakpoint fails. Memory that is freed
+    /// or protected after the breakpoint went in needs no other test: the engine
+    /// goes on.
+    fn check_patchable(session: &DbgEngSession, address: u64) -> Result<(), Error> {
+        let unmapped = |reason: &dyn std::fmt::Display| {
+            Error::new(
+                codes::UNMAPPED,
+                format!("no memory for a breakpoint at {address:#x}: {reason}"),
+            )
+        };
+        // SAFETY: DbgEng keeps this handle while the process is attached.
+        let process = unsafe { session.sysobj.GetCurrentProcessHandle() }
+            .map_err(|e| dbg_err("GetCurrentProcessHandle", e))?;
+        let process = HANDLE(process as usize as *mut c_void);
+        let at = usize::try_from(address).map_err(|e| unmapped(&e))? as *const c_void;
+        let mut byte = 0u8;
+        // SAFETY: Reads one byte of the process into `byte`.
+        unsafe { ReadProcessMemory(process, at, (&raw mut byte).cast(), 1, None) }
+            .map_err(|e| unmapped(&e))?;
+        // SAFETY: Writes back the byte just read; the process is stopped, so
+        // nothing has changed it in between.
+        unsafe { WriteProcessMemory(process, at, (&raw const byte).cast(), 1, None) }.map_err(|e| {
+            Error::new(
+                codes::UNSUPPORTED,
+                format!(
+                    "cannot write a breakpoint instruction at {address:#x} \
+                     (a `hardware` breakpoint writes none): {e}"
+                ),
+            )
+        })
     }
 
     /// Let the target run, and return when it stops or `timeout_ms` passes.
@@ -617,7 +661,8 @@ impl Engine {
                 let pid = target.get("pid").and_then(Value::as_u64).ok_or_else(|| {
                     Error::new(codes::INVALID_PARAMS, "pid target requires `target.pid`")
                 })?;
-                let session = Self::create_session(false)?;
+                let mut session = Self::create_session(false)?;
+                session.live_process = true;
                 // Without these options the engine stops the process neither
                 // when it attaches nor when the process exits, so there would
                 // be no stop to report.
@@ -902,6 +947,10 @@ impl Engine {
         let bp_type = if data.is_some() {
             DEBUG_BREAKPOINT_DATA
         } else {
+            // A dump never resumes, and a kernel has no process to write to.
+            if session.live_process {
+                Self::check_patchable(session, req.address)?;
+            }
             DEBUG_BREAKPOINT_CODE
         };
         // SAFETY: Creates a breakpoint object owned by `session.control`.

@@ -18,6 +18,8 @@ success:
 | --- | --- |
 | `debug.continue` with `context` (the engine resumes every context) | `unsupported` |
 | A breakpoint with `space: "physical"` | `unsupported` |
+| A `software` breakpoint on memory that cannot be read (none, no access, or a guard page) | `unmapped` |
+| A `software` breakpoint on memory that cannot be written, such as `.rdata` (`hardware` can be set there) | `unsupported` |
 | `access` on a breakpoint other than `watch` | `invalid_params` |
 | `size` on a `software` breakpoint, or other than 1 on a `hardware` one | `invalid_params` |
 | A fifth `hardware` or `watch` breakpoint (x86 has four debug registers) | `resource_exhausted` |
