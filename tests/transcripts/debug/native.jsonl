@@ -3,7 +3,7 @@
 {"send":{"version":1,"id":2,"method":"debug.launch","params":{"program":"/tmp/target","args":["--once"]}},"expect":{"version":1,"id":2,"result":{"pid":5150}}}
 {"send":{"version":1,"id":3,"method":"debug.events.poll","params":{"timeout_ms":100}},"expect":{"version":1,"id":3,"result":{"event":{"type":"process_created","pid":5150,"context":5150}}}}
 {"send":{"version":1,"id":4,"method":"debug.continue","params":{}},"expect":{"version":1,"id":4,"result":{}}}
-{"send":{"version":1,"id":5,"method":"debug.events.poll","params":{"timeout_ms":100}},"expect":{"version":1,"id":5,"result":{"event":{"type":"module_loaded","base":"0x400000","name":"target"}}}}
+{"send":{"version":1,"id":5,"method":"debug.events.poll","params":{"timeout_ms":100}},"expect":{"version":1,"id":5,"result":{"event":{"type":"module_loaded","base":"0x400000","name":"target","context":5150}}}}
 {"send":{"version":1,"id":6,"method":"debug.continue","params":{}},"expect":{"version":1,"id":6,"result":{}}}
 {"send":{"version":1,"id":7,"method":"debug.events.poll","params":{"timeout_ms":100}},"expect":{"version":1,"id":7,"result":{"event":{"type":"stop","stop":{"reason":"exception","context":5150,"pc":"0x401000","exception":5,"first_chance":true}}}}}
 {"send":{"version":1,"id":8,"method":"debug.contexts.list","params":{}},"expect":{"version":1,"id":8,"result":[{"id":5150,"kind":"thread","start_address":"0x401000","is_main":true,"suspended":true}]}}
@@ -24,9 +24,9 @@
 {"send":{"version":1,"id":23,"method":"debug.continue","params":{}},"expect":{"version":1,"id":23,"result":{}}}
 {"send":{"version":1,"id":24,"method":"debug.events.poll","params":{"timeout_ms":100}},"expect":{"version":1,"id":24,"result":{"event":{"type":"thread_exited","context":5151}}}}
 {"send":{"version":1,"id":25,"method":"debug.continue","params":{}},"expect":{"version":1,"id":25,"result":{}}}
-{"send":{"version":1,"id":26,"method":"debug.events.poll","params":{"timeout_ms":100}},"expect":{"version":1,"id":26,"result":{"event":{"type":"output","message":"hello"}}}}
+{"send":{"version":1,"id":26,"method":"debug.events.poll","params":{"timeout_ms":100}},"expect":{"version":1,"id":26,"result":{"event":{"type":"output","message":"hello","context":5150}}}}
 {"send":{"version":1,"id":27,"method":"debug.continue","params":{}},"expect":{"version":1,"id":27,"result":{}}}
-{"send":{"version":1,"id":28,"method":"debug.events.poll","params":{"timeout_ms":100}},"expect":{"version":1,"id":28,"result":{"event":{"type":"module_unloaded","base":"0x400000"}}}}
+{"send":{"version":1,"id":28,"method":"debug.events.poll","params":{"timeout_ms":100}},"expect":{"version":1,"id":28,"result":{"event":{"type":"module_unloaded","base":"0x400000","context":5150}}}}
 {"send":{"version":1,"id":29,"method":"debug.continue","params":{}},"expect":{"version":1,"id":29,"result":{}}}
 {"send":{"version":1,"id":30,"method":"debug.events.poll","params":{"timeout_ms":100}},"expect":{"version":1,"id":30,"result":{"event":{"type":"stop","stop":{"reason":"signal","context":5150,"pc":"0x401020","signal":10}}}}}
 {"send":{"version":1,"id":31,"method":"debug.signal.get","params":{}},"expect":{"version":1,"id":31,"result":{"signal":10}}}
