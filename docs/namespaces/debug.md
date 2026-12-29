@@ -79,9 +79,13 @@ An object tagged by `type`. A caller ignores a type it does not know.
 | `process_created` | `pid`, `context` |
 | `thread_created` | `context` |
 | `thread_exited` | `context` |
-| `module_loaded` | `base` (address), `name` |
-| `module_unloaded` | `base` |
-| `output` | `message`: text the target sent to the debugger |
+| `module_loaded` | `base` (address), `name`, `context?` |
+| `module_unloaded` | `base`, `context?` |
+| `output` | `message`: text the target sent to the debugger; `context?` |
+
+`context` on a module or output event is the context that raised it, when the
+debugger says which. A caller that keeps a selected context selects the context
+of an event that names one, as it does for a stop.
 
 A process exit is a `stop` with reason `exited`.
 

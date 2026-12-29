@@ -131,13 +131,20 @@ pub enum Event {
     ModuleLoaded {
         base: String,
         name: String,
+        /// The context that raised the event, when the debugger says.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context: Option<ContextId>,
     },
     ModuleUnloaded {
         base: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context: Option<ContextId>,
     },
     /// Text the target sent to the debugger.
     Output {
         message: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context: Option<ContextId>,
     },
     /// A type this version does not know. A caller ignores it.
     #[serde(other)]

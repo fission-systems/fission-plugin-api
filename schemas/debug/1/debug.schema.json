@@ -88,18 +88,19 @@
           "properties": {
             "type": {"const": "module_loaded"},
             "base": {"$ref": "#/$defs/Address"},
-            "name": {"type": "string"}
+            "name": {"type": "string"},
+            "context": {"$ref": "#/$defs/ContextId"}
           },
           "required": ["type", "base", "name"]
         },
         {
           "type": "object",
-          "properties": {"type": {"const": "module_unloaded"}, "base": {"$ref": "#/$defs/Address"}},
+          "properties": {"type": {"const": "module_unloaded"}, "base": {"$ref": "#/$defs/Address"}, "context": {"$ref": "#/$defs/ContextId"}},
           "required": ["type", "base"]
         },
         {
           "type": "object",
-          "properties": {"type": {"const": "output"}, "message": {"type": "string"}},
+          "properties": {"type": {"const": "output"}, "message": {"type": "string"}, "context": {"$ref": "#/$defs/ContextId"}},
           "required": ["type", "message"]
         }
       ]
